@@ -4,6 +4,20 @@
 # Keychain の項目のアカウント名。省くとログインユーザー名を使う。
 # keychain_account = ""
 
+# 要約、Discord、メールの言語。"ja" か "en"。省くと "ja" になる。
+language = "ja"
+# ログ、Discord、メールに出す時刻の時刻帯。IANA の名前（"Asia/Tokyo"、"America/New_York"、"UTC" など）で書く。
+# 省くと +09:00 になる。DB に残す時刻は、この設定にかかわらず UTC で書く。
+timezone = "Asia/Tokyo"
+
+# Keychain の項目のサービス名。macOS だけで使う。省いたキーは下の値になる。
+# macOS 以外では Keychain を使わず、環境変数から読む（README の「Keychain が無い環境」）。
+[keychain]
+x_cookies = "x-tl-digest.x-cookies"
+discord_webhook = "x-tl-digest.discord-webhook"
+mail_url = "claudecode-mail-proxy.url"
+mail_token = "claudecode-mail-proxy.token"
+
 [fetch]
 # おすすめTLを何ページ取るか。1ページはおよそ20件。取得だけの回も送信の回も、1回にこのページ数を取る。
 pages = 5

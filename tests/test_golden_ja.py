@@ -99,7 +99,8 @@ def warnings(env) -> list[str]:
     return [p["content"] for p in env.discord if not p.get("embeds")]
 
 
-def test_warnings_match_the_output_before_the_change(env, claude, monkeypatch):
+def warning_scenarios(env, claude, monkeypatch) -> dict[str, list[str]]:
+    """Discord に1行の警告が出る5つの場面を順に起こし、場面ごとの警告を返す。"""
     out = {}
 
     claude.fail = True
@@ -140,4 +141,9 @@ def test_warnings_match_the_output_before_the_change(env, claude, monkeypatch):
     out["lock_timeout"] = warnings(env)
 
     assert all(out.values()), out
+    return out
+
+
+def test_warnings_match_the_output_before_the_change(env, claude, monkeypatch):
+    out = warning_scenarios(env, claude, monkeypatch)
     check_golden("warnings.json", json.dumps(out, ensure_ascii=False, indent=2))
