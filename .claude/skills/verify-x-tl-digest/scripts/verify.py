@@ -1,9 +1,12 @@
 """x-tl-digest の送信の回を、使い捨てのディレクトリで --dry-run --no-fetch で動かし、証拠を残す。
+Web 版（web/、news.konaito.com）は verify_web.py が確かめる。
 
 使い方（リポジトリか worktree の根で）:
   uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py doctor
   uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run ja-old-config
   uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run en [--fake-claude]
+  uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-local
+  uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-prod
 
 X、Clef、Keychain、Discord、メール、Web版の受け取り API には届かない。security と cf は、呼ばれたら記録して失敗するにせものに差し替える。
 claude は既定で本物を呼ぶ（要約の言語を確かめるため）。--fake-claude で決まった答えを返すにせものにする。
@@ -27,6 +30,8 @@ from zoneinfo import ZoneInfo
 REPO = Path(__file__).resolve().parents[4]
 CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 LOG_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (.*)$")
+
+WEB_SCENARIOS = ("web-local", "web-prod")
 
 SCENARIOS = {
     "ja-old-config": {"title": "XおすすめTLの技術トレンド", "tz": "+09:00", "cjk": True, "web": False},
@@ -293,6 +298,13 @@ def doctor() -> int:
         print(f"claude --version: {version.stdout.strip() or version.stderr.strip()}")
     else:
         print("claude が無いので、run には --fake-claude を付ける")
+    for tool in ("bunx", "agent-browser"):
+        print(f"{tool}: {shutil.which(tool) or 'missing（web-local と web-prod は走らない）'}")
+    if shutil.which("agent-browser"):
+        version = subprocess.run(["agent-browser", "--version"], capture_output=True, text=True, timeout=60)
+        print(f"agent-browser --version: {version.stdout.strip() or version.stderr.strip()}")
+    modules = REPO / "web" / "node_modules"
+    print(f"web/node_modules: {'present' if modules.is_dir() else 'missing（web-local の前に cd web && bun install）'}")
     print(f"evidence root: {evidence_root()}")
     return 0 if ok else 1
 
@@ -302,11 +314,17 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
     r = sub.add_parser("run")
-    r.add_argument("scenario", choices=sorted(SCENARIOS))
+    r.add_argument("scenario", choices=sorted(SCENARIOS) + list(WEB_SCENARIOS))
     r.add_argument("--fake-claude", action="store_true")
     args = parser.parse_args()
     if args.cmd == "doctor":
         return doctor()
+    if args.scenario in WEB_SCENARIOS:
+        if args.fake_claude:
+            parser.error("--fake-claude は web-local と web-prod には付けない")
+        import verify_web
+
+        return verify_web.run(args.scenario, REPO, evidence_root())
     return run(args.scenario, args.fake_claude)
 
 

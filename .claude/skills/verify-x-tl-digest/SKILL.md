@@ -1,11 +1,11 @@
 ---
 name: verify-x-tl-digest
-description: x-tl-digest（X のおすすめTLから技術トレンドを要約して Discord とメールに送る CLI）の送信の回を、使い捨てのディレクトリで --dry-run --no-fetch で動かし、Discord の payload、メールの HTML、Web版に載せる号の JSON、DB の状態を証拠に残す。digest.py の出力（言語、時刻帯、見出し、メール、Web版の号）、config.toml の読み方、秘密の読み出しを変えたときに使う。本物の Discord、メール、Web版には送らず、X、Clef、Keychain にも届かない。
+description: x-tl-digest（X のおすすめTLから技術トレンドを要約して Discord とメールに送る CLI と、送った号を載せる Web 版 news.konaito.com）を確かめる。CLI は送信の回を使い捨てのディレクトリで --dry-run --no-fetch で動かし、Discord の payload、メールの HTML、Web版に載せる号の JSON、DB の状態を証拠に残す。Web 版は web/ の使い捨ての写しを手元の D1 と vite で起動して作り物の号を POST し、本番は読むだけで、各画面と出口の状態コード、content-type、data 属性、スクショを証拠に残す。digest.py の出力（言語、時刻帯、見出し、メール、Web版の号）、config.toml の読み方、秘密の読み出し、web/ の画面、出口、受け取りの API を変えたときに使う。本物の Discord とメールには送らず、本番の Web 版には書き込まず、X、Clef、Keychain にも届かない。
 ---
 
 # verify-x-tl-digest
 
-x-tl-digest の利用者が触るのは CLI の `digest.py` である。本物の実行は X から取得し、Clef で判定し、`claude -p` で要約し、Discord とメールに送る。この台本は送信の回を `--dry-run --no-fetch` で動かし、送る直前の中身を確かめる。
+x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号を読む Web 版（`web/`、https://news.konaito.com）である。CLI の本物の実行は X から取得し、Clef で判定し、`claude -p` で要約し、Discord とメールに送る。この台本は送信の回を `--dry-run --no-fetch` で動かし、送る直前の中身を確かめる。Web 版は、手元の写し（`web-local`）と本番（`web-prod`）の2つのシナリオで確かめる。
 
 ## してはいけないこと
 
@@ -13,8 +13,13 @@ x-tl-digest の利用者が触るのは CLI の `digest.py` である。本物�
 - 素の `uv run digest.py --dry-run` も実行しない。送信はしないが、本物の cookie で X を取得し、ct0 を Keychain に書き戻し、Clef を呼ぶ。
 - 本体の checkout の `config.toml` と `data/digest.sqlite` を写したり読んだりしない。本番の写しで、公開の repo に入れてはいけない値を含む。
 - 本番機に ssh で入らない。
+- 本番の Web 版に正しい token で `POST /api/issues` を送らない。号を消す API が無く、作り物が公開ページに残る。Keychain の `x-tl-digest.news-token` も読まない。
+- `web/` の中で `bunx vite` や `bunx void db migrate` を走らせない。5317 の dev サーバーと `web/.void` の手元の D1 は、`web/` を直している人のものである。`void db migrate --remote` と `void deploy` も使わない。
+- `agent-browser close --all` と `--cdp 9333` は使わない。台本は実行ごとの新しいセッション名で開き、そのセッションだけを閉じる。
 
 ## Launch
+
+### CLI（`ja-old-config`、`en`）
 
 起動するサーバーは無い。`scripts/verify.py run` が1回ごとに次を行う。
 
@@ -26,13 +31,29 @@ x-tl-digest の利用者が触るのは CLI の `digest.py` である。本物�
 
 準備が済んだ合図は、標準出力の `送信の回を始める（--dry-run）` の行である。本物の `claude -p` を呼ぶので、1回に30秒から2分かかる。
 
+### Web 版の手元（`web-local`）
+
+`scripts/verify.py run web-local` は `scripts/verify_web.py` を呼び、1回ごとに次を行う。
+
+1. `tempfile.mkdtemp` で空の使い捨てのディレクトリを作り、`git ls-files -co --exclude-standard -- web` に出るファイルだけを写す。未コミットの変更は入り、`.void`、`.env`、`.void-wrangler.jsonc`、`dist/` などの ignore 済みは入らない。
+2. `node_modules` は実ディレクトリにし、元の `web/node_modules` の中身を1件ずつ symlink する。`.vite`、`.vite-temp`、`.cache`、`.mf` は写しの中に別に持つ。
+3. 写しの中で `bunx void db migrate` を走らせ、写しの `.void/v3/d1/` に手元の D1 ができたことを確かめる。できなければ FAIL で止める。`CLOUDFLARE_` と `NEWS_` で始まる環境変数は子に渡さない。
+4. 乱数の token（64文字）を写しの `.env` に書き、空いているポートで `bunx vite --config verify.vite.config.ts --port <p> --strictPort` を新しいプロセスグループで起動する。`verify.vite.config.ts` は `vite.config.ts` に `cacheDir: ".vite-cache"` を足しただけの設定である。
+5. 準備が済んだ合図は、`GET /` が 200 を返すことである。90秒待っても返らなければ FAIL で止める。
+
+1回に約15秒かかる（2026-12-19 に1回測った）。
+
+### Web 版の本番（`web-prod`）
+
+起動するものは無い。https://news.konaito.com に GET と、token なしと違う token の POST（本文は `{}`）を送るだけである。1回に約15秒かかる（2026-12-19 に1回測った）。
+
 ## Doctor
 
 ```sh
 uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py doctor
 ```
 
-検証する checkout、コミット、本体の checkout、証拠の置き場、`import digest` の可否、`claude` のパスと版を出す。`artifacts/ is gitignored in the main checkout: False` は、`.gitignore` に `artifacts/` を足した変更が本体の checkout の main にまだ入っていないことを示す。この場合も証拠は置けるが、本体の checkout の `git status` に出る。
+検証する checkout、コミット、本体の checkout、証拠の置き場、`import digest` の可否、`claude` のパスと版を出す。Web 版のために、`bunx` と `agent-browser` のパス、`agent-browser` の版、`web/node_modules` の有無も出す。Web 版の行は表示だけで、終了コードには入らない。`web/node_modules` が無いときは、`web-local` が始まる前に止まる。`artifacts/ is gitignored in the main checkout: False` は、`.gitignore` に `artifacts/` を足した変更が本体の checkout の main にまだ入っていないことを示す。この場合も証拠は置けるが、本体の checkout の `git status` に出る。
 
 ## Drive
 
@@ -48,6 +69,17 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run en
 - `--fake-claude` を付けると、`claude` も決まった答えを返すにせものになる。要約の言語の項目は意味を失うが、`claude` の利用枠を使わない。
 
 終了コードは、判定（`ja-old-config` は11項目、`en` は12項目）が全部 PASS なら0、1つでも FAIL なら1である。
+
+```sh
+uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-local
+uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-prod
+```
+
+- `web-local`: 作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件）を POST し、401、400、201、200（上書き）を見る。そのあと各画面と出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API を見て、幅390と1280でスクショを撮る。最後に38件を足して41号にし、一覧のページ送りと feed の20件を見る。約210項目ある。
+- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、各画面と出口の状態コードと content-type、data 属性、ページ送り、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。約100項目ある。本番の号の数で項目の数が少し変わる。
+- `web-local` と `web-prod` には `--fake-claude` を付けない。付けると引数の誤りで止まる。
+
+Web 版の終了コードも、全部 PASS なら0、1つでも FAIL なら1である。途中で例外が出た回は「台本が例外なく最後まで走った」が FAIL になる。手順の詳細は `features/web.md` にある。
 
 ## Evidence
 
@@ -66,16 +98,32 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run en
 
 判定は文言の一致ではなく、次の状態で見る。終了コード、`runs` の最後の `status` が `dry_run`、消費された投稿が0件、`security` と `cf` が一度も呼ばれていない、payload の最初の embed、見出しと h1 の題、要約と所感の文字種、ログと見出しの時刻が設定の時刻帯の今から30分以内。Web版の号は、`id` が `YYYY-MM-DD-HHMM` の形で日本時間の今から30分以内、トピックの数が embed の数と同じこと。`[web]` の無い `ja-old-config` では `issue.json` が無いこと。
 
+Web 版の証拠は `<UTC 時刻>-web-local/` と `<UTC 時刻>-web-prod/` に残る。
+
+| ファイル | 中身 |
+|---|---|
+| `summary.json` | 判定の全項目（`checks`）、FAIL の中身（`failures`）、送った要求の一覧（`responses`。状態コード、content-type、試行の回数、保存先）、写した時点のコミットと `git status --short web/`、スクショのパス。`web-local` は起動と停止の記録、5317 の listener の前後、`web/.void/v3/d1/` と `web/node_modules/.vite/deps*` の中で実行中に変わったファイル（記録だけで判定にしない）も残す |
+| `responses/` | 受け取った本文を1要求1ファイルで残したもの |
+| `screenshots/` | `index-390.png`、`index-1280.png`、`issue-latest-390.png`、`issue-latest-1280.png`。全ページを撮る |
+| `agent-browser.log` | agent-browser に渡した命令と出力 |
+| `command.txt` | 実行した命令。token は書かない |
+| `migrate.log`、`server.log` | `web-local` の `void db migrate` と vite の出力 |
+
+Web 版の判定は、状態コード、content-type、`body[data-page]`、h1 の数、data 属性、要素の数、前後リンクとトピックの中のリンクの href、Atom の XML の構造、JSON の値で見る。画面の文言、クラス名、要素の並びでは判定しない。
+
 ## Cleanup
 
 `run` は終わると `finally` で使い捨てのディレクトリを消す。プロセスは残らない。証拠のディレクトリは消さない。証拠を片付けるときは、本体の checkout の `artifacts/verify-x-tl-digest/` から自分で消す。
+
+`web-local` は `finally` で、自分が起動した vite のプロセスグループ（pid と同じ pgid）に SIGTERM を送り、15秒で止まらなければ SIGKILL を送る。続けて agent-browser の自分のセッションを閉じ、使い捨てのディレクトリを消す。片付けの各段は1つ失敗しても次へ進む。プロセスグループが残っていないこと、ポートが空いたこと、セッションを閉じたこと、ディレクトリが消えたこと、証拠に token が残っていないことも判定の項目に入る。`web-prod` は agent-browser のセッションを閉じるだけである。
 
 ## Helpers
 
 - `scripts/verify.py doctor`
 - `scripts/verify.py run {ja-old-config,en} [--fake-claude]`
+- `scripts/verify.py run {web-local,web-prod}`（中身は `scripts/verify_web.py`）
 
-どちらも `uv run python` で、検証する checkout の根から呼ぶ。`uv run` が checkout の `.venv`（twifork が入っている）を使う。
+どれも `uv run python` で、検証する checkout の根から呼ぶ。`uv run` が checkout の `.venv`（twifork が入っている）を使う。
 
 ## 地図
 
