@@ -10,7 +10,7 @@ import pytest
 import digest
 from conftest import FAKE_WEBHOOK
 from test_golden_ja import (  # noqa: F401
-    FROZEN, FrozenDatetime, check_golden, claude, collect_then_send, warning_scenarios,
+    FROZEN, TRENDS, FrozenDatetime, check_golden, claude, collect_then_send, warning_scenarios,
 )
 
 ENDPOINT = "https://news.example.com/api/issues"
@@ -506,6 +506,7 @@ def test_web_token_service_name_comes_from_the_config(env, web, monkeypatch):
     ({"enabled": True, "endpoint": "http://127.0.0.1:9/api/issues"}, "http://127.0.0.1:9"),
     ({"enabled": False, "endpoint": "https://news.example.com/api/issues"}, None),
     ({"enabled": True, "endpoint": "news.example.com/api/issues"}, None),
+    ({"enabled": True, "endpoint": "http://[bad/api/issues"}, None),
     ({}, None),
 ])
 def test_site_url_is_the_origin_of_the_endpoint(web_cfg, expected):
@@ -532,3 +533,21 @@ def test_mail_has_no_web_link_when_web_is_disabled(env, claude):
 
     _, body_text, body_html = env.mails[0]
     assert "news.example.com" not in body_text and "news.example.com" not in body_html
+
+
+@pytest.mark.parametrize("url", ["http://[bad/x", "http://[abc]/x"])
+def test_unreadable_source_url_is_shown_as_is(url):
+    assert digest.source_label(url) == (url, "")
+
+
+def test_mail_with_an_unreadable_source_url_is_still_built(env, claude, web):
+    claude.trends = [dict(TRENDS[0], source_urls=["http://[bad/x"]), TRENDS[1]]
+    env.fetches = [[1, 2, 3], [4]]
+    assert env.run("--no-summary") == 0
+    env.execute("UPDATE tweets SET importance = CAST(id AS REAL)")
+    env.execute("UPDATE tweets SET urls = ? WHERE id = '3'", json.dumps(["http://[bad/x"]))
+
+    assert env.run() == 0
+
+    _, body_text, body_html = env.mails[0]
+    assert "http://[bad/x" in body_text and 'href="http://[bad/x"' in body_html

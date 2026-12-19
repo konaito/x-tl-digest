@@ -956,22 +956,29 @@ def web_site_url(web_cfg: dict) -> str | None:
     """Web 版のトップの URL。受け取り API と同じ origin にある（web/routes/index.tsx と web/routes/api/issues.ts）。"""
     if not web_cfg.get("enabled"):
         return None
-    parts = urllib.parse.urlsplit(web_cfg.get("endpoint") or "")
+    try:
+        parts = urllib.parse.urlsplit(web_cfg.get("endpoint") or "")
+    except ValueError:
+        return None
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return None
     return f"{parts.scheme}://{parts.netloc}"
 
 
 def source_label(url: str) -> tuple[str, str]:
-    """web/src/source.ts の sourceLabel と同じ見せ方にする。"""
-    parts = urllib.parse.urlsplit(url)
+    """web/src/source.ts の sourceLabel と同じ見せ方にする。読めない URL はそのまま出す。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return url, ""
     if not parts.netloc:
         return url, ""
     query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
              if not TRACKING_PARAM.match(k)]
     path = urllib.parse.unquote(parts.path)
     path = f"{path}?{urllib.parse.unquote(urllib.parse.urlencode(query))}" if query else path.rstrip("/")
-    return parts.hostname.removeprefix("www.") if parts.hostname else parts.netloc, path
+    return host.removeprefix("www.") if host else parts.netloc, path
 
 
 def build_email(
