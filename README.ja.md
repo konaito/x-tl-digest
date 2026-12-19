@@ -102,16 +102,16 @@ cookie は、x.com にログインしたブラウザの DevTools で確認でき
 
 ### メールも送るとき
 
-メールは、自分でデプロイした Google Apps Script の Web アプリ（メール送信 API）に送らせる。`POST <URL>` に JSON `{"token","to","subject","html","text"}` を送ると、成功なら `{"ok":true,"messageId","from"}`、失敗なら `{"ok":false,"error"}` が返る。送信元は API 側で固定され、宛先も API 側が許したものだけ通る。送信はデプロイしたアカウントの権限で行われるので、このリポジトリ側に Google の OAuth トークンはなく、refresh token が切れることもない。
+メールは、自分でデプロイした Google Apps Script の Web アプリ（メール送信 API）に送らせる。API のコードとデプロイの手順は [mail-api/](mail-api/README.ja.md) にある。`POST <URL>` に JSON `{"token","to","subject","html","text"}` を送ると、成功なら `{"ok":true,"messageId","from"}`、失敗なら `{"ok":false,"error"}` が返る。`[mail] name` を書いたときは `name` も送る。送信元は API 側で固定され、宛先も API 側が許したものだけ通る。送信はデプロイしたアカウントの権限で行われるので、このリポジトリ側に Google の OAuth トークンはなく、refresh token が切れることもない。
 
-API の URL と token を Keychain に入れる。
+API をデプロイしたら、URL と token を Keychain に入れる。token には、API の Script Properties の `TOKEN` と同じ値を入れる。
 
 ```sh
 security add-generic-password -U -s claudecode-mail-proxy.url -a "$USER" -w 'https://script.google.com/macros/s/.../exec'
 security add-generic-password -U -s claudecode-mail-proxy.token -a "$USER" -w '...'
 ```
 
-そのうえで `config.toml` の `[mail]` を `enabled = true` にし、`to` を書く。送れたとみなすのは、JSON の `ok` が `true` の応答だけ。`ok: false`、JSON でない応答、通信エラーのいずれでも、メールは `data/pending_mail/` に保存され、Discord に1行の警告が出て、次回の実行で再送される。
+そのうえで `config.toml` の `[mail]` を `enabled = true` にし、`to` を書く。`to` には、API の `ALLOWED_TO` に入れたアドレスを1件だけ書く。送れたとみなすのは、JSON の `ok` が `true` の応答だけ。`ok: false`、JSON でない応答、通信エラーのいずれでも、メールは `data/pending_mail/` に保存され、Discord に1行の警告が出て、次回の実行で再送される。
 
 ## 調整
 

@@ -106,16 +106,16 @@ You can find the cookies in DevTools while logged in to x.com. When they expire,
 
 ### Sending email
 
-Email goes through a small mail-sending API: a Google Apps Script web app that you deploy yourself. It accepts `POST <URL>` with a JSON body `{"token","to","subject","html","text"}` and answers `{"ok":true,"messageId","from"}` or `{"ok":false,"error"}`. The sender address is fixed on the API side, and the API only accepts the recipients you allow. Because the web app sends as the account that deployed it, nothing in this repo holds a Google OAuth token, so there is no refresh token to expire.
+Email goes through a small mail-sending API: a Google Apps Script web app that you deploy yourself. Its code and deployment steps are in [mail-api/](mail-api/README.md). It accepts `POST <URL>` with a JSON body `{"token","to","subject","html","text"}` and answers `{"ok":true,"messageId","from"}` or `{"ok":false,"error"}`. When `[mail] name` is set, the body also carries `name`. The sender address is fixed on the API side, and the API only accepts the recipients you allow. Because the web app sends as the account that deployed it, nothing in this repo holds a Google OAuth token, so there is no refresh token to expire.
 
-Put the API's URL and token in the Keychain:
+Once the API is deployed, put its URL and token in the Keychain. The token must be the same value as the API's `TOKEN` script property.
 
 ```sh
 security add-generic-password -U -s claudecode-mail-proxy.url -a "$USER" -w 'https://script.google.com/macros/s/.../exec'
 security add-generic-password -U -s claudecode-mail-proxy.token -a "$USER" -w '...'
 ```
 
-Then set `enabled = true` and `to` under `[mail]` in `config.toml`. Only an `ok: true` JSON response counts as sent. If sending fails (an `ok: false`, a non-JSON response, or a network error), the email is saved in `data/pending_mail/`, one line is posted to Discord, and the next run sends it again.
+Then set `enabled = true` and `to` under `[mail]` in `config.toml`. Set `to` to exactly one address from the API's `ALLOWED_TO`. Only an `ok: true` JSON response counts as sent. If sending fails (an `ok: false`, a non-JSON response, or a network error), the email is saved in `data/pending_mail/`, one line is posted to Discord, and the next run sends it again.
 
 ## Tuning
 
