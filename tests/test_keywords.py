@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import subprocess
 import urllib.error
 
@@ -13,6 +14,8 @@ from test_web import ENDPOINT, web  # noqa: F401
 
 REAL_FETCH_KNOWN_KEYWORDS = digest.fetch_known_keywords
 KEYWORDS_URL = "https://news.example.com/api/keywords?limit=100"
+WEB_LINK_TEXT = "\nWeb 版とバックナンバー: https://news.example.com"
+WEB_LINK_HTML = re.compile(r'<p style="[^"]*">Web 版とバックナンバー: <a href="https://news\.example\.com"[^>]*>[^<]*</a></p>')
 
 
 @pytest.fixture
@@ -165,8 +168,9 @@ def test_keywords_do_not_reach_mail_or_discord(env, claude, web):
     check_golden("discord.json", json.dumps(env.discord, ensure_ascii=False, indent=2))
     (subject, body_text, body_html), = env.mails
     check_golden("mail-subject.txt", subject)
-    check_golden("mail.txt", body_text)
-    check_golden("mail.html", body_html)
+    assert WEB_LINK_TEXT in body_text and WEB_LINK_HTML.search(body_html)
+    check_golden("mail.txt", body_text.replace(WEB_LINK_TEXT, ""))
+    check_golden("mail.html", WEB_LINK_HTML.sub("", body_html))
 
 
 def test_dry_run_issue_preview_has_the_keywords(env, claude, web, tmp_path):
