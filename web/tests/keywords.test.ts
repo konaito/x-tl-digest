@@ -193,6 +193,11 @@ describe("語の一覧", () => {
     });
     expect(await t.run(() => keywordIndex(2, 2))).toEqual({ keywords: [{ keyword: "Go", count: 1 }], total: 3 });
   });
+
+  test("同数の語は大文字と小文字を区別しない照合キーの順", async () => {
+    await store(withTopicKeywords("2026-12-19-1001", "2026-12-19T10:01:28+09:00", [["Anthropic", "agent", "Zod", "bun"]]));
+    expect((await t.run(() => topKeywords(10))).map((item) => item.keyword)).toEqual(["agent", "Anthropic", "bun", "Zod"]);
+  });
 });
 
 describe("経路の決まり", () => {

@@ -127,30 +127,27 @@ export async function searchIssues(query: string): Promise<Issue[]> {
 
 export type KeywordCount = { keyword: string; count: number };
 
-const KEYWORD_FORMS = `
-  WITH forms AS (
-    SELECT key, keyword, COUNT(*) AS uses, MAX(issue_id) AS latest FROM topic_keywords GROUP BY key, keyword
+const RANKED_KEYWORDS = `
+  WITH top AS MATERIALIZED (
+    SELECT key, COUNT(*) AS total FROM topic_keywords GROUP BY key ORDER BY total DESC, key LIMIT ?1 OFFSET ?2
   ),
-  ranked AS (
-    SELECT key, keyword, SUM(uses) OVER (PARTITION BY key) AS total,
-           ROW_NUMBER() OVER (PARTITION BY key ORDER BY uses DESC, latest DESC, keyword) AS form_rank
-    FROM forms
-  )`;
+  forms AS MATERIALIZED (
+    SELECT key, keyword, COUNT(*) AS uses, MAX(issue_id) AS latest
+    FROM topic_keywords WHERE key IN (SELECT key FROM top) GROUP BY key, keyword
+  )
+  SELECT (SELECT f.keyword FROM forms f WHERE f.key = top.key ORDER BY f.uses DESC, f.latest DESC, f.keyword LIMIT 1) AS keyword,
+         top.total AS count
+  FROM top ORDER BY top.total DESC, top.key`;
 
 export async function topKeywords(limit: number): Promise<KeywordCount[]> {
-  const { results } = await d1()
-    .prepare(`${KEYWORD_FORMS} SELECT keyword, total AS count FROM ranked WHERE form_rank = 1 ORDER BY total DESC, keyword LIMIT ?1`)
-    .bind(limit)
-    .all<KeywordCount>();
+  const { results } = await d1().prepare(RANKED_KEYWORDS).bind(limit, 0).all<KeywordCount>();
   return results;
 }
 
 export async function keywordIndex(limit: number, offset = 0): Promise<{ keywords: KeywordCount[]; total: number }> {
   const c = d1();
   const [listed, counted] = await c.batch<Record<string, unknown>>([
-    c
-      .prepare(`${KEYWORD_FORMS} SELECT keyword, total AS count FROM ranked WHERE form_rank = 1 ORDER BY total DESC, keyword LIMIT ?1 OFFSET ?2`)
-      .bind(limit, offset),
+    c.prepare(RANKED_KEYWORDS).bind(limit, offset),
     c.prepare("SELECT COUNT(DISTINCT key) AS total FROM topic_keywords"),
   ]);
   return { keywords: listed.results as KeywordCount[], total: Number(counted.results[0].total) };
