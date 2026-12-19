@@ -98,6 +98,7 @@ On macOS, secrets go in the Keychain. The account name defaults to your login us
 | Discord webhook URL | `x-tl-digest.discord-webhook` | `discord_webhook` | `X_TL_DIGEST_DISCORD_WEBHOOK` |
 | Mail-sending API URL (email only) | `claudecode-mail-proxy.url` | `mail_url` | `X_TL_DIGEST_MAIL_URL` |
 | Mail-sending API token (email only) | `claudecode-mail-proxy.token` | `mail_token` | `X_TL_DIGEST_MAIL_TOKEN` |
+| Web archive API token (web archive only) | `x-tl-digest.news-token` | `web_token` | `X_TL_DIGEST_WEB_TOKEN` |
 
 ```sh
 security add-generic-password -U -s x-tl-digest.x-cookies -a "$USER" \
@@ -119,6 +120,8 @@ export X_TL_DIGEST_DISCORD_WEBHOOK='https://discord.com/api/webhooks/...'
 # Only when sending email
 export X_TL_DIGEST_MAIL_URL='https://script.google.com/macros/s/.../exec'
 export X_TL_DIGEST_MAIL_TOKEN='...'
+# Only when posting to the web archive
+export X_TL_DIGEST_WEB_TOKEN='...'
 ```
 
 On macOS, X sometimes updates `ct0` and `digest.py` writes the new value back to the Keychain. Without the Keychain it cannot do that: it writes one line to the log and keeps using the value from the environment. When the cookies expire, update the file.
@@ -137,6 +140,28 @@ security add-generic-password -U -s claudecode-mail-proxy.token -a "$USER" -w '.
 On other systems, put the URL in `X_TL_DIGEST_MAIL_URL` and the token in `X_TL_DIGEST_MAIL_TOKEN` (see [Without the Keychain](#without-the-keychain)).
 
 Then set `enabled = true` and `to` under `[mail]` in `config.toml`. Set `to` to exactly one address from the API's `ALLOWED_TO`. Only an `ok: true` JSON response counts as sent. If sending fails (an `ok: false`, a non-JSON response, or a network error), the email is saved in `data/pending_mail/`, one line is posted to Discord, and the next run sends it again.
+
+### Posting to the web archive
+
+After Discord and email, a send run can post the digest it sent to a web archive's receiving API. It sends `POST <endpoint>` with `Authorization: Bearer <token>` and one digest as a JSON body. A 200 or 201 counts as posted, and a digest with the same `id` replaces the earlier one.
+
+The JSON has `id`, `sent_at`, `subject`, `title`, `stats`, `language`, `source`, and `topics`. `source` is `"digest"`. `id` is the send time in Japan time as `YYYY-MM-DD-HHMM`, whatever `timezone` is set to. `topics` are the same topics as in Discord and the email, each with its headline, summary, take, key posts, and sources.
+
+Put the API token in the Keychain.
+
+```sh
+security add-generic-password -U -s x-tl-digest.news-token -a "$USER" -w '...'
+```
+
+On other systems, put the token in `X_TL_DIGEST_WEB_TOKEN` (see [Without the Keychain](#without-the-keychain)).
+
+Then set `enabled = true` and `endpoint` under `[web]` in `config.toml`. With `enabled = true` and an empty `endpoint`, `digest.py` stops before doing anything. Without `[web]`, or with `enabled = false`, `digest.py` neither reads the token nor posts.
+
+On a network error, a timeout, a 5xx, a 408, or a 429, it tries up to 3 times with growing delays. It does not retry any other 4xx. A digest that could not be posted is saved as `data/pending_web/<id>.json`, and one line is posted to Discord. Because Discord already has the digest, the run's `status` in `runs` stays `posted`, and the web archive failure goes to `runs.error`.
+
+The next send run posts the saved digests again, oldest first, and deletes each file once it is posted. A digest that got a 400 or a 413 will not pass on a retry, so it is renamed to `<id>.json.rejected` and the run moves on to the next one. On a 401, a 403, a 404, or a temporary error, the run stops resending and keeps the files. Collect runs do not resend.
+
+`--dry-run` neither posts nor reads the token. With `--issue-preview <path>`, it writes the digest JSON it would post to that path.
 
 ## Tuning
 

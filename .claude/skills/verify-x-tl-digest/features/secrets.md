@@ -1,12 +1,12 @@
 # 秘密の読み出し
 
-`digest.py` は、X の cookie、Discord の Webhook URL、メール送信 API の URL と token を、macOS では Keychain から、それ以外では環境変数から読む。Keychain の項目名は `config.toml` の `[keychain]` で変えられる。X が ct0 を更新したとき、macOS では Keychain に書き戻し、それ以外ではログに1行残す。
+`digest.py` は、X の cookie、Discord の Webhook URL、メール送信 API の URL と token、Web版の受け取り API の token を、macOS では Keychain から、それ以外では環境変数から読む。Keychain の項目名は `config.toml` の `[keychain]` で変えられる。X が ct0 を更新したとき、macOS では Keychain に書き戻し、それ以外ではログに1行残す。
 
 ## Sub-features
 
 - `secrets-keychain-default`: `[keychain]` が無ければ、今までの項目名を読む。
 - `secrets-keychain-config`: `[keychain]` の値で項目名が変わる。
-- `secrets-env`: macOS 以外では `X_TL_DIGEST_X_COOKIES`、`X_TL_DIGEST_DISCORD_WEBHOOK`、`X_TL_DIGEST_MAIL_URL`、`X_TL_DIGEST_MAIL_TOKEN` を読む。
+- `secrets-env`: macOS 以外では `X_TL_DIGEST_X_COOKIES`、`X_TL_DIGEST_DISCORD_WEBHOOK`、`X_TL_DIGEST_MAIL_URL`、`X_TL_DIGEST_MAIL_TOKEN`、`X_TL_DIGEST_WEB_TOKEN` を読む。
 - `secrets-env-missing`: 環境変数が無いと、その名前を出して失敗する。
 - `secrets-macos-ignores-env`: macOS では環境変数があっても Keychain を読む。
 - `ct0-writeback`: macOS では書き戻し、それ以外ではログに1行残す。

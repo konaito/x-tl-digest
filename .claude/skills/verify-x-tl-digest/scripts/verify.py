@@ -5,7 +5,7 @@
   uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run ja-old-config
   uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run en [--fake-claude]
 
-X、Clef、Keychain、Discord、メールには届かない。security と cf は、呼ばれたら記録して失敗するにせものに差し替える。
+X、Clef、Keychain、Discord、メール、Web版の受け取り API には届かない。security と cf は、呼ばれたら記録して失敗するにせものに差し替える。
 claude は既定で本物を呼ぶ（要約の言語を確かめるため）。--fake-claude で決まった答えを返すにせものにする。
 """
 
@@ -29,9 +29,13 @@ CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 LOG_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (.*)$")
 
 SCENARIOS = {
-    "ja-old-config": {"title": "XおすすめTLの技術トレンド", "tz": "+09:00", "cjk": True},
-    "en": {"title": "Tech trends on your X timeline", "tz": "America/New_York", "cjk": False},
+    "ja-old-config": {"title": "XおすすめTLの技術トレンド", "tz": "+09:00", "cjk": True, "web": False},
+    "en": {"title": "Tech trends on your X timeline", "tz": "America/New_York", "cjk": False, "web": True},
 }
+JST = timezone(timedelta(hours=9))
+ISSUE_ID = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}$")
+# dry-run は POST しないが、退行して POST しても外へ出ないよう、閉じたポートを指す。
+UNREACHABLE_ENDPOINT = "http://127.0.0.1:9/api/issues"
 
 POSTS = [
     ("1", "devnews", "ExampleDB 2.0 が公開された。ベクトル検索が標準で入り、SQLite と同じファイル形式のまま使える。",
@@ -87,17 +91,19 @@ def dump_toml(cfg: dict, prefix: tuple[str, ...] = ()) -> str:
 
 def scenario_config(name: str) -> dict:
     cfg = tomllib.loads((REPO / "config.example.toml").read_text())
-    for key in ("language", "timezone", "keychain"):
+    for key in ("language", "timezone", "keychain", "web"):
         cfg.pop(key, None)
     cfg["keychain_account"] = "x-tl-digest-verify-nobody"
     if name == "en":
         cfg["language"] = "en"
         cfg["timezone"] = "America/New_York"
         cfg["keychain"] = {k: f"x-tl-digest-verify.unused-{k}" for k in ("x_cookies", "discord_webhook",
-                                                                        "mail_url", "mail_token")}
+                                                                        "mail_url", "mail_token", "web_token")}
         cfg["summary"]["profile"] = "An indie developer who builds web and mobile apps with AI coding agents."
     cfg["mail"]["enabled"] = True
     cfg["mail"]["to"] = ["agent@example.com"]
+    if SCENARIOS[name]["web"]:
+        cfg["web"] = {"enabled": True, "endpoint": UNREACHABLE_ENDPOINT}
     return cfg
 
 
@@ -191,7 +197,7 @@ def run(scenario: str, fake_claude: bool) -> int:
                 sys.exit(f"{name} のにせものが PATH の先頭にない（{found}）。止める")
 
         cmd = [sys.executable, str(scratch / "digest.py"), "--dry-run", "--no-fetch",
-               "--email-preview", str(evid / "mail.html")]
+               "--email-preview", str(evid / "mail.html"), "--issue-preview", str(evid / "issue.json")]
         (evid / "command.txt").write_text(" ".join(cmd) + f"\ncwd={scratch}\nPATH={env['PATH']}\n")
         started = datetime.now()
         proc = subprocess.run(cmd, cwd=scratch, env=env, capture_output=True, text=True, timeout=1200)
@@ -224,6 +230,18 @@ def run(scenario: str, fake_claude: bool) -> int:
         first_log = datetime.strptime(logs[0][0], "%Y-%m-%d %H:%M:%S") if logs else None
         header_time = re.match(r"\*\*.+\*\* (\d{2}/\d{2} \d{2}:\d{2})\n", header)
         header_at = datetime.strptime(f"{now.year}/{header_time.group(1)}", "%Y/%m/%d %H:%M") if header_time else None
+        issue = json.loads((evid / "issue.json").read_text()) if (evid / "issue.json").exists() else None
+        if expected["web"]:
+            issue_id = issue.get("id", "") if issue else ""
+            issue_at = datetime.strptime(issue_id, "%Y-%m-%d-%H%M") if ISSUE_ID.match(issue_id) else None
+            jst_now = datetime.now(JST).replace(tzinfo=None)
+            web_checks = {
+                "Web版の号の id が日本時間の YYYY-MM-DD-HHMM": (
+                    issue_at is not None and abs(issue_at - jst_now) < timedelta(minutes=30)),
+                "Web版の号のトピック数が embed の数と同じ": issue is not None and len(issue["topics"]) == len(titles),
+            }
+        else:
+            web_checks = {"[web] が無いので Web版の号を書き出していない": issue is None}
 
         checks = {
             "終了コードが0": proc.returncode == 0,
@@ -236,10 +254,12 @@ def run(scenario: str, fake_claude: bool) -> int:
             "要約と所感が設定の言語で書かれている": in_language,
             "ログの時刻が設定の時刻帯": first_log is not None and abs(first_log - now) < timedelta(minutes=30),
             "見出しの時刻が設定の時刻帯": header_at is not None and abs(header_at - now) < timedelta(minutes=30),
+            **web_checks,
         }
         summary = {
             "scenario": scenario, "fake_claude": fake_claude, "evidence": str(evid), "exit_code": proc.returncode,
             "header": header, "subject_log": next((m for _, m in logs if "メールの件名" in m), None),
+            "issue_log": next((m for _, m in logs if "Web版に載せる号" in m), None),
             "forbidden_calls": forbidden.splitlines(), "checks": checks, "started_at": started.isoformat(),
         }
         (evid / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
