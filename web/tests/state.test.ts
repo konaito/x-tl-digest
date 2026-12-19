@@ -276,6 +276,14 @@ describe("C1 POST /api/state/collects", () => {
     expect(parseState(CollectsBody, { tweets: [tweet("12a", NOW)] }).ok).toBe(false);
   });
 
+  test("errors の stage は100字、reason は2,000字まで。字は Python の len と同じく符号位置で数える", () => {
+    const withErrors = (stage: string, reason: string) => ({ collect: collect(1, NOW, { errors: [{ stage, reason }] }) });
+    expect(parseState(CollectsBody, withErrors("", "😀".repeat(2000))).ok).toBe(true);
+    expect(parseState(CollectsBody, withErrors("😀".repeat(100), "x")).ok).toBe(true);
+    expect(parseState(CollectsBody, withErrors("", "😀".repeat(2001))).ok).toBe(false);
+    expect(parseState(CollectsBody, withErrors("😀".repeat(101), "x")).ok).toBe(false);
+  });
+
   test("fetched_at が30日より前の行を1回に500行まで消す", async () => {
     const old = Array.from({ length: 600 }, (_, i) => ({ id: String(i + 1), fetched_at: shift(NOW, -31 * 86400 - i) }));
     await seedTweets([...old, { id: "9001", fetched_at: shift(NOW, -29 * 86400) }]);
