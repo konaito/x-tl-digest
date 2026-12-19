@@ -17,6 +17,7 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -1783,6 +1784,8 @@ def run_prod(repo: Path, evid: Path) -> int:
 
 
 PREVIEW_ISSUES_MAX = 200
+PREVIEW_STAND_IN_IMAGES = ["https://pbs.twimg.com/media/DOhM30VVwAEpIHq.jpg", "https://pbs.twimg.com/media/DOhM30VVwAEpIHq?format=jpg"]
+PREVIEW_STAND_IN_COUNTS = (2, 2, 1)
 SOURCE_SETTLE_SECONDS = 2
 PREVIEW_BACKFILL_CALLS = 40
 PREVIEW_SHOTS = [("top", "/", False), ("full", "/", True), ("w1", "/#w1", False), ("w3", "/#w3", False), ("other", "/#w-other", False)]
@@ -1827,13 +1830,40 @@ def preview_backfill(rec: Recorder, summary: dict, token: str) -> None:
               calls[-3:])
 
 
-def drive_preview(rec: Recorder, summary: dict, session: str, token: str, backfill: bool) -> None:
-    issues = published_issues(rec, Recorder(rec.evid / "published", PROD_BASE), PREVIEW_ISSUES_MAX)
+def with_stand_in_images(issues: list[dict], summary: dict) -> list[dict]:
+    """公開済みの号に投稿の画像が1枚も無いときだけ、最新の号の先頭3トピックの投稿に X の文書の例の画像を足す。"""
+    if not issues or any(p.get("images") for item in issues for t in item["topics"] for p in t["posts"]):
+        summary["stand_in_post_images"] = []
+        return issues
+    latest = max(issues, key=lambda i: i["id"])
+    changed = json.loads(json.dumps(latest))
+    placed = []
+    for n, count in enumerate(PREVIEW_STAND_IN_COUNTS):
+        if n < len(changed["topics"]) and changed["topics"][n]["posts"]:
+            changed["topics"][n]["posts"][0]["images"] = PREVIEW_STAND_IN_IMAGES[:count]
+            placed.append(f"{latest['id']}#{n + 1}")
+    summary["stand_in_post_images"] = placed
+    return [changed if item is latest else item for item in issues]
+
+
+def source_image_counts(scratch: Path) -> dict:
+    found = [f for f in (scratch / ".void").rglob("*.sqlite") if "/d1/" in str(f)]
+    for path in found:
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'source_images'").fetchone():
+                rows = db.execute("SELECT status, COUNT(*) FROM source_images GROUP BY status").fetchall()
+                return {status: count for status, count in rows}
+    return {}
+
+
+def drive_preview(rec: Recorder, summary: dict, session: str, token: str, backfill: bool, scratch: Path) -> None:
+    issues = with_stand_in_images(published_issues(rec, Recorder(rec.evid / "published", PROD_BASE), PREVIEW_ISSUES_MAX), summary)
     posted = [post(rec, f"post {item['id']}", item, token) for item in sorted(issues, key=lambda i: i["id"])]
     rec.check("公開済みの号を全部、手元に POST できた（201）", posted and all(r.status == 201 for r in posted),
               [r.status for r in posted if r.status != 201][:5])
     if backfill:
         preview_backfill(rec, summary, token)
+        summary["source_images"] = source_image_counts(scratch)
     topics = sum(len(item["topics"]) for item in issues)
     front = expect_page(rec, "トップ /（公開済みの号）", rec.fetch("front", "/"), "front")
     refs = [(n.attrs.get("data-issue-id"), n.attrs.get("data-topic")) for n in front.find(attrs={"data-role": "word-topic"})]
@@ -1845,11 +1875,16 @@ def drive_preview(rec: Recorder, summary: dict, session: str, token: str, backfi
                                "others": len(front.find(attrs={"data-role": "other-topics"})), "thumbs": len(thumbs),
                                "icon_marks": len(front.find(attrs={"data-mark": "icon"})),
                                "text_marks": len(front.find(attrs={"data-mark": "text"}))}
+    shots = list(PREVIEW_SHOTS)
+    with_posts = [n.attrs.get("id") for n in front.find("section", {"data-role": "word-section"})
+                  if n.first(attrs={"data-role": "post-images"}) is not None]
+    if with_posts:
+        shots.append(("posts", f"/#{with_posts[0]}", False))
     shots_dir = rec.evid / "screenshots"
     shots_dir.mkdir(exist_ok=True)
     summary["screenshots"] = []
     for width, height in VIEWPORTS:
-        for name, path, full in PREVIEW_SHOTS:
+        for name, path, full in shots:
             agent_browser(rec.evid, session, "open", rec.base + path)
             agent_browser(rec.evid, session, "set", "viewport", str(width), str(height))
             agent_browser(rec.evid, session, "wait", str(SETTLE_MS * 2))
@@ -1859,10 +1894,16 @@ def drive_preview(rec: Recorder, summary: dict, session: str, token: str, backfi
                              "document.documentElement.clientWidth, width: window.innerWidth, "
                              "broken: [...document.querySelectorAll('[data-role=thumb] img')].filter(i => i.complete && i.naturalWidth === 0).length, "
                              "loaded: [...document.querySelectorAll('[data-role=thumb] img')].filter(i => i.complete && i.naturalWidth > 0).length, "
-                             "left: document.querySelectorAll('[data-role=thumb] img').length})")
+                             "left: document.querySelectorAll('[data-role=thumb] img').length, "
+                             "push: Math.round(document.querySelector('[data-role=push]')?.getBoundingClientRect().top + scrollY), "
+                             "words: Math.round(document.querySelector('[data-role=word-front]')?.getBoundingClientRect().top + scrollY), "
+                             "postImages: document.querySelectorAll('[data-role=post-images] img').length})")
             rec.check(f"ブラウザ front-{name} 幅{width}: スクショが残り、横にはみ出さない",
                       shot.exists() and seen.get("width") == width and seen.get("overflow") == 0, seen)
             summary.setdefault("thumb_states", {})[f"{name}-{width}"] = seen
+            if name == "top":
+                rec.check(f"ブラウザ幅{width}: 通知の欄が語の欄より上にある",
+                          isinstance(seen.get("push"), int) and isinstance(seen.get("words"), int) and seen["push"] < seen["words"], seen)
             if shot.exists():
                 summary["screenshots"].append(str(shot))
 
@@ -1880,7 +1921,7 @@ def run_preview(repo: Path, evid: Path, backfill: bool) -> int:
         state["server"] = start_local(repo, scratch, evid, rec, summary, token)
         if state["server"] is not None and summary["server"]["ready"]:
             state["browser"] = True
-            drive_preview(rec, summary, session, token, backfill)
+            drive_preview(rec, summary, session, token, backfill, scratch)
 
     try:
         guarded(rec, drive)

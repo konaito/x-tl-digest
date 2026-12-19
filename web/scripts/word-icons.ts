@@ -17,7 +17,7 @@ const WORDS: Record<string, IconRef> = {
   OpenAI: "lobe/openai",
   Claude: "lobe/claude",
   MCP: "lobe/mcp",
-  Muse: "lobe/meta",
+  Muse: "lobe/muse",
   Cloudflare: "lobe/cloudflare",
   Google: "lobe/google",
   Antigravity: "lobe/antigravity",
@@ -139,7 +139,7 @@ const PREFIXES: Record<string, IconRef> = {
   gpt: "lobe/openai",
   grok: "lobe/grok",
   meta: "lobe/meta",
-  muse: "lobe/meta",
+  muse: "lobe/muse",
   nvidia: "lobe/nvidia",
   openai: "lobe/openai",
   qwen: "lobe/qwen",
@@ -216,6 +216,7 @@ export function render(): string {
   });
   return [
     `// scripts/word-icons.ts で ${versions.join("、")}から作った。手で直さず、bun scripts/word-icons.ts で作り直す。`,
+    `// 2つのアイコン集の著作権表示と許諾文は public/third-party-notices.txt にある。`,
     `export type WordIconData = { title: string; source: "Lobe Icons" | "Simple Icons"; fillRule: "evenodd" | "nonzero"; paths: { d: string; opacity?: number }[] };`,
     "",
     `export const ICONS: Record<string, WordIconData> = ${JSON.stringify(icons, null, 2)};`,

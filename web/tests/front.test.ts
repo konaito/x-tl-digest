@@ -61,6 +61,8 @@ describe("語の印", () => {
     expect(wordIcon("Gemini Neon")).toBe(ICONS["lobe/gemini"]);
     expect(wordIcon("ＣＬＡＵＤＥ")).toBe(ICONS["lobe/claude"]);
     expect(wordIcon("Cloudflare Workers")).toBe(ICONS["si/cloudflareworkers"]);
+    expect(wordIcon("Muse Glimmer")).toBe(ICONS["lobe/muse"]);
+    expect(wordIcon("Muse")?.title).toBe("Muse");
   });
 
   test("個別のライセンスのあるアイコンと取り違えやすい語には当てない", () => {
@@ -121,6 +123,24 @@ describe("トップ", () => {
     expect(page.indexOf('data-role="front-issue"')).toBeLessThan(page.indexOf('data-role="word-front"'));
     expect(page).toContain(`href="/issues/${latest.id}#t1" data-role="topic-link"`);
     expect(page).toContain(`href="/issues/${latest.id}#t2" data-role="topic-link"`);
+  });
+
+  test("通知の欄は最新の号の直後に置き、語の欄の中に入れない", async () => {
+    const page = await html();
+    const push = page.indexOf('data-role="push"');
+    expect(push).toBeGreaterThan(page.indexOf('data-role="go-deeper"'));
+    expect(push).toBeLessThan(page.indexOf('data-role="word-front"'));
+  });
+
+  test("最新の号で画像の無いトピックには、空の画像の枠を出さない", async () => {
+    const withWords = { ...latest, topics: latest.topics.map((topic, i) => ({ ...topic, keywords: [i === 0 ? "Claude Code" : "Rust"] })) };
+    const page = await FrontPage({ latest: withWords, keywords: ranked, topics: [row(latest.id, 1, ["Claude Code"]), row(latest.id, 2, ["Rust"])] }).toString();
+    const items = Array.from(page.matchAll(/<article class="latest-topic"[\s\S]*?<\/article>/g), (m) => m[0]);
+    expect(items).toHaveLength(2);
+    for (const item of items) {
+      expect(item).toContain('data-role="topic-link"');
+      expect(item).not.toContain('class="thumb');
+    }
   });
 
   test("号が無いときは空の印を出す", async () => {

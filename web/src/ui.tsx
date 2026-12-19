@@ -503,16 +503,11 @@ function LatestIssue({ issue, topics }: { issue: Issue; topics: FrontTopic[] }) 
         {issue.topics.map((topic, i) => {
           const row = rows.get(i + 1);
           const thumb = row && thumbnailOf(row);
-          const keyword = topic.keywords[0];
           return (
             <li>
               <article class="latest-topic" data-topic={i + 1} data-lead={i === 0 ? "true" : undefined} lang={issue.language}>
                 <a href={`${issuePath(issue.id)}#t${i + 1}`} data-role="topic-link">
-                  {thumb ? (
-                    <Thumb src={thumb} wide />
-                  ) : (
-                    keyword && <span class="thumb thumb-wide thumb-mark"><WordMark keyword={keyword} /></span>
-                  )}
+                  {thumb && <Thumb src={thumb} wide />}
                   <span class="latest-title">
                     <span class="topic-number">{String(i + 1).padStart(2, "0")}</span>
                     {topic.title}
@@ -654,6 +649,7 @@ export function FrontPage({ latest, keywords, topics }: { latest?: Issue; keywor
       <div data-role="front-issues" data-count={latest ? 1 : 0}>
         {latest ? <LatestIssue issue={latest} topics={topics} /> : <p class="empty" data-role="empty">まだ号がありません。</p>}
       </div>
+      <PushBlock />
       <div class="issue-layout words-layout" data-role="word-front" data-issue-count={issueCount} data-topic-count={topics.length}>
         <header class="words-head">
           <h2 class="words-title">語でたどる</h2>
@@ -664,7 +660,6 @@ export function FrontPage({ latest, keywords, topics }: { latest?: Issue; keywor
         <aside class="issue-rail">
           <WordContents keywords={keywords} front={front} />
           <a class="side-more" href="/keywords" data-role="keywords-link">キーワード一覧<Icon name="arrow" /></a>
-          <PushBlock />
         </aside>
         <div class="issue-topics word-sections">
           {front.sections.map((section) => (
