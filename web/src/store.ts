@@ -1,6 +1,7 @@
 import { issues } from "@schema";
 import { asc, db, desc, eq, gt, lt, sql } from "void/db";
-import { type Issue, issueFromBody, keywordKey, searchTextOf } from "./issue";
+import type { FrontTopic } from "./front";
+import { type Issue, cleanPostImages, issueFromBody, keywordKey, searchTextOf } from "./issue";
 import { SEARCH_LIMIT } from "./limits";
 import { snippet } from "./search";
 
@@ -112,6 +113,39 @@ export async function neighbors(id: string): Promise<{ older?: IssueSummary; new
 export async function latestIssues(limit: number): Promise<Issue[]> {
   const rows = await db.select({ body: issues.body }).from(issues).orderBy(desc(issues.id)).limit(limit);
   return rows.map((row) => issueFromBody(row.body));
+}
+
+const FRONT_TOPICS = `
+  WITH recent AS MATERIALIZED (SELECT id, body FROM issues ORDER BY id DESC LIMIT ?1)
+  SELECT r.id AS issueId, t.key + 1 AS topic,
+         json_extract(t.value, '$.title') AS title,
+         json_extract(t.value, '$.summary') AS summary,
+         json_extract(t.value, '$.keywords') AS keywords,
+         (SELECT s.image_url FROM json_each(t.value, '$.sources') src JOIN source_images s ON s.url = src.value
+          WHERE s.status = 'ok' AND s.image_url IS NOT NULL ORDER BY src.key LIMIT 1) AS thumb,
+         (SELECT json_group_array(img.value) FROM json_each(t.value, '$.posts') p, json_each(p.value, '$.images') img) AS postImages
+  FROM recent r, json_each(r.body, '$.topics') t
+  ORDER BY r.id DESC, t.key ASC
+  LIMIT ?2`;
+
+type FrontTopicRow = { issueId: string; topic: number; title: string; summary: string | null; keywords: string | null; thumb: string | null; postImages: string };
+
+function stringArray(json: string | null): string[] {
+  const value: unknown = json ? JSON.parse(json) : [];
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+export async function frontTopics(issueLimit: number, topicLimit: number): Promise<FrontTopic[]> {
+  const { results } = await d1().prepare(FRONT_TOPICS).bind(issueLimit, topicLimit).all<FrontTopicRow>();
+  return results.map((row) => ({
+    issueId: row.issueId,
+    topic: Number(row.topic),
+    title: row.title,
+    summary: row.summary ?? "",
+    keywords: stringArray(row.keywords),
+    thumb: row.thumb ?? undefined,
+    postImages: cleanPostImages(stringArray(row.postImages)),
+  }));
 }
 
 export async function searchIssues(query: string): Promise<Issue[]> {

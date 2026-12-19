@@ -14,7 +14,9 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@lobehub/icons-static-svg": "1.107.0",
     "@types/bun": "1.5.0",
+    "simple-icons": "16.41.0",
     "typescript": "7.1.2",
     "vite": "8.4.4",
     "void": "1.18.1"

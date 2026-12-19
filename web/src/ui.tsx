@@ -1,8 +1,11 @@
 import type { Child } from "void/jsx";
+import { type FrontTopic, type WordFront, type WordSection, groupByWord, smallPostImage, thumbnailOf } from "./front";
 import { type Issue, type Topic, issueTime } from "./issue";
+import { snippet } from "./search";
 import { sourceLabel } from "./source";
 import type { IssueSummary, KeywordCount, KeywordTopics } from "./store";
 import { LABELS, SITE, archivePath, issuePath, keywordPath } from "./text";
+import { markText, wordIcon } from "./word-mark";
 
 const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
 const HEADLINES_IN_ROW = 5;
@@ -414,35 +417,6 @@ export function NotFoundPage() {
   );
 }
 
-function goDeeperMeta(language: Issue["language"], topic: Topic): string {
-  const posts = topic.posts.length;
-  const sources = topic.sources.length;
-  const parts =
-    language === "ja"
-      ? [posts && `主要ツイート${posts}件`, sources && `ソース${sources}件`]
-      : [posts && `${posts} ${posts === 1 ? "post" : "posts"}`, sources && `${sources} ${sources === 1 ? "source" : "sources"}`];
-  return parts.filter(Boolean).join(language === "ja" ? "・" : " · ");
-}
-
-function FrontTopic({ issue, topic, number, lead }: { issue: Issue; topic: Topic; number: number; lead: boolean }) {
-  const label = LABELS[issue.language];
-  const href = `${issuePath(issue.id)}#t${number}`;
-  const meta = goDeeperMeta(issue.language, topic);
-  return (
-    <article class="topic" id={topicId(issue, number, true)} data-topic={number} data-lead={lead ? "true" : undefined} lang={issue.language}>
-      <h3 class="topic-title">
-        <span class="topic-number">{String(number).padStart(2, "0")}</span>
-        <a href={href} data-role="topic-link">{topic.title}</a>
-      </h3>
-      <TopicText topic={topic} language={issue.language} />
-      <a class="go-deeper" href={href} data-role="go-deeper">
-        {meta && <span class="go-deeper-meta">{meta}</span>}
-        <span>{meta ? label.goDeeper : label.readIssue}<Icon name="arrow" /></span>
-      </a>
-    </article>
-  );
-}
-
 function KeywordCountLink({ item, max }: { item: KeywordCount; max?: number }) {
   return (
     <a class="keyword-row" href={keywordPath(item.keyword)} data-keyword={item.keyword} data-count={item.count}>
@@ -450,21 +424,6 @@ function KeywordCountLink({ item, max }: { item: KeywordCount; max?: number }) {
       {max && <meter min={0} max={max} value={item.count} aria-hidden="true" />}
       <span class="keyword-count">{item.count}</span>
     </a>
-  );
-}
-
-function Ranking({ keywords }: { keywords: KeywordCount[] }) {
-  return (
-    <section class="ranking" data-role="top-keywords" data-count={keywords.length}>
-      <h2 class="side-title"><Icon name="chart" />頻出キーワード</h2>
-      {!keywords.length && <p class="lead">まだキーワードがありません。</p>}
-      <ol class="rank-list">
-        {keywords.map((item) => (
-          <li><KeywordCountLink item={item} max={keywords[0].count} /></li>
-        ))}
-      </ol>
-      <a class="side-more" href="/keywords" data-role="keywords-link">キーワード一覧<Icon name="arrow" /></a>
-    </section>
   );
 }
 
@@ -483,39 +442,240 @@ function PushBlock() {
   );
 }
 
-export function FrontPage({ issues, keywords }: { issues: Issue[]; keywords: KeywordCount[] }) {
+function shortDate(issueId: string): string {
+  const { date, time } = issueTime(issueId);
+  const [, month, day] = date.split("-").map(Number);
+  return `${month}/${day} ${time}`;
+}
+
+function topicHref(topic: FrontTopic): string {
+  return `${issuePath(topic.issueId)}#t${topic.topic}`;
+}
+
+function Thumb({ src, wide = false }: { src?: string; wide?: boolean }) {
+  if (!src) return null;
   return (
-    <Layout title={`${SITE.name} | X の技術トレンドの最新号`} description={SITE.description} page="front">
-      <div data-role="front-issues" data-count={issues.length}>
-        <h1 class="visually-hidden">Xで話題の技術ニュース</h1>
-        {issues.length === 0 && <p class="empty" data-role="empty">まだ号がありません。</p>}
-        {issues.map((issue, i) => (
-          <section class="issue-layout" id={issue.id} data-role="front-issue" data-issue-id={issue.id} data-topic-count={issue.topics.length}>
-            <EditionHeader issue={issue} front />
-            <aside class="issue-rail">
-              <Contents issue={issue} front />
-              {i === 0 && issues[1] && (
-                <a class="jump-issue" href={`#${issues[1].id}`}>前の号へ<Icon name="down" /></a>
-              )}
-              {i > 0 && (
-                <a class="jump-issue jump-newer" href={`#${issues[0].id}`}>最新号へ<Icon name="down" /></a>
-              )}
-              {i === 0 && <Ranking keywords={keywords} />}
-              {i === 0 && <PushBlock />}
-            </aside>
-            <div class="issue-topics">
-              {issue.topics.map((topic, j) => (
-                <FrontTopic issue={issue} topic={topic} number={j + 1} lead={i === 0 && j === 0} />
-              ))}
-            </div>
-          </section>
+    <span class={wide ? "thumb thumb-wide" : "thumb"} data-role="thumb">
+      <img src={src} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
+    </span>
+  );
+}
+
+function PostImages({ images }: { images: string[] }) {
+  if (!images.length) return null;
+  return (
+    <ul class="post-images" data-role="post-images" data-count={images.length}>
+      {images.map((src) => (
+        <li class="thumb" data-role="thumb">
+          <img src={smallPostImage(src)} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function WordMark({ keyword }: { keyword: string }) {
+  const icon = wordIcon(keyword);
+  if (!icon) {
+    return (
+      <span class="word-mark word-mark-text" data-role="word-mark" data-mark="text" aria-hidden="true">
+        {markText(keyword)}
+      </span>
+    );
+  }
+  return (
+    <span class="word-mark" data-role="word-mark" data-mark="icon" data-icon-source={icon.source} aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="currentColor" fill-rule={icon.fillRule}>
+        {icon.paths.map((path) => (
+          <path d={path.d} fill-opacity={path.opacity} />
         ))}
-        {issues.length === 0 && <Ranking keywords={keywords} />}
-        {issues.length === 0 && <PushBlock />}
-        <a class="front-more" href={archivePath()} data-role="archive-link">
-          バックナンバーを見る<Icon name="arrow" />
-        </a>
+      </svg>
+    </span>
+  );
+}
+
+function LatestIssue({ issue, topics }: { issue: Issue; topics: FrontTopic[] }) {
+  const rows = new Map(topics.filter((t) => t.issueId === issue.id).map((t) => [t.topic, t]));
+  return (
+    <section class="latest" id={issue.id} data-role="front-issue" data-issue-id={issue.id} data-topic-count={issue.topics.length}>
+      <EditionHeader issue={issue} front />
+      <ol class="latest-topics">
+        {issue.topics.map((topic, i) => {
+          const row = rows.get(i + 1);
+          const thumb = row && thumbnailOf(row);
+          const keyword = topic.keywords[0];
+          return (
+            <li>
+              <article class="latest-topic" data-topic={i + 1} data-lead={i === 0 ? "true" : undefined} lang={issue.language}>
+                <a href={`${issuePath(issue.id)}#t${i + 1}`} data-role="topic-link">
+                  {thumb ? (
+                    <Thumb src={thumb} wide />
+                  ) : (
+                    keyword && <span class="thumb thumb-wide thumb-mark"><WordMark keyword={keyword} /></span>
+                  )}
+                  <span class="latest-title">
+                    <span class="topic-number">{String(i + 1).padStart(2, "0")}</span>
+                    {topic.title}
+                  </span>
+                </a>
+                {i === 0 && <p class="latest-summary" data-role="summary">{snippet(topic.summary)}</p>}
+              </article>
+            </li>
+          );
+        })}
+      </ol>
+      <a class="go-deeper latest-more" href={issuePath(issue.id)} data-role="go-deeper">
+        <span>この号を全文で読む<Icon name="arrow" /></span>
+      </a>
+    </section>
+  );
+}
+
+function WordLead({ topic }: { topic: FrontTopic }) {
+  const thumb = thumbnailOf(topic);
+  const extra = topic.thumb ? topic.postImages : topic.postImages.slice(1);
+  return (
+    <article class="word-lead" data-role="word-topic" data-issue-id={topic.issueId} data-topic={topic.topic}>
+      <Thumb src={thumb} wide />
+      <div class="word-lead-text">
+        <time class="topic-date">{shortDate(topic.issueId)}</time>
+        <h4 class="word-lead-title">
+          <a href={topicHref(topic)} data-role="topic-link">{topic.title}</a>
+        </h4>
+        {topic.summary && <p class="word-lead-summary">{snippet(topic.summary)}</p>}
+        <PostImages images={extra} />
       </div>
+    </article>
+  );
+}
+
+function WordRow({ topic, keyword }: { topic: FrontTopic; keyword?: string }) {
+  return (
+    <a class="word-row" href={topicHref(topic)} data-role="word-topic" data-issue-id={topic.issueId} data-topic={topic.topic}>
+      <span class="word-row-text">
+        <time class="topic-date">{shortDate(topic.issueId)}</time>
+        {keyword && <span class="row-keyword">{keyword}</span>}
+        <span class="word-row-title">{topic.title}</span>
+      </span>
+      <Thumb src={thumbnailOf(topic)} />
+    </a>
+  );
+}
+
+function WordSectionView({ section }: { section: WordSection }) {
+  const [lead, ...rest] = section.topics;
+  return (
+    <section class="word-section" id={section.anchor} data-role="word-section" data-keyword={section.keyword} data-count={section.topics.length}>
+      <header class="word-head">
+        <WordMark keyword={section.keyword} />
+        <div class="word-heading">
+          <h3 class="word-name">{section.keyword}</h3>
+          <p class="word-meta">
+            <span>{section.topics.length}件</span>
+            <span>最新 {shortDate(lead.issueId)}</span>
+          </p>
+        </div>
+        <a class="word-all" href={keywordPath(section.keyword)} data-role="keyword-page" data-count={section.count}>
+          この語の{section.count}件<Icon name="arrow" />
+        </a>
+      </header>
+      <WordLead topic={lead} />
+      {rest.length > 0 && (
+        <ol class="word-topics">
+          {rest.map((topic) => (
+            <li><WordRow topic={topic} /></li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function OtherTopics({ topics }: { topics: FrontTopic[] }) {
+  return (
+    <section class="word-section word-others" id="w-other" data-role="other-topics" data-count={topics.length}>
+      <header class="word-head">
+        <span class="word-mark word-mark-text" aria-hidden="true">他</span>
+        <div class="word-heading">
+          <h3 class="word-name">そのほかの話題</h3>
+          <p class="word-meta"><span>{topics.length}件</span><span>上の語のどれも持たないトピック</span></p>
+        </div>
+      </header>
+      <ol class="word-topics">
+        {topics.map((topic) => (
+          <li><WordRow topic={topic} keyword={topic.keywords[0]} /></li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function WordContents({ keywords, front }: { keywords: KeywordCount[]; front: WordFront }) {
+  const anchors = new Map(front.sections.map((section) => [section.keyword, section.anchor]));
+  const listed = keywords.filter((item) => anchors.has(item.keyword));
+  const max = listed[0]?.count;
+  return (
+    <details class="contents word-contents" open>
+      <summary><Icon name="chart" />頻出キーワード<Icon name="down" /></summary>
+      <nav aria-label="頻出キーワード">
+        <ol class="rank-list" data-role="top-keywords" data-count={listed.length}>
+          {listed.map((item) => (
+            <li>
+              <a class="keyword-row" href={`#${anchors.get(item.keyword)}`} data-keyword={item.keyword} data-count={item.count}>
+                <WordMark keyword={item.keyword} />
+                <span class="keyword-name">{item.keyword}</span>
+                {max && <meter min={0} max={max} value={item.count} aria-hidden="true" />}
+                <span class="keyword-count">{item.count}</span>
+              </a>
+            </li>
+          ))}
+          {front.others.length > 0 && (
+            <li>
+              <a class="keyword-row" href="#w-other" data-role="other-link" data-count={front.others.length}>
+                <span class="word-mark word-mark-text" aria-hidden="true">他</span>
+                <span class="keyword-name">そのほかの話題</span>
+                <span class="keyword-count">{front.others.length}</span>
+              </a>
+            </li>
+          )}
+        </ol>
+      </nav>
+    </details>
+  );
+}
+
+export function FrontPage({ latest, keywords, topics }: { latest?: Issue; keywords: KeywordCount[]; topics: FrontTopic[] }) {
+  const front = groupByWord(topics, keywords);
+  const issueCount = new Set(topics.map((t) => t.issueId)).size;
+  return (
+    <Layout title={`${SITE.name} | X の技術トレンドを語ごとに`} description={SITE.description} page="front">
+      <script src="/thumbs.js" defer></script>
+      <h1 class="visually-hidden">Xで話題の技術ニュース</h1>
+      <div data-role="front-issues" data-count={latest ? 1 : 0}>
+        {latest ? <LatestIssue issue={latest} topics={topics} /> : <p class="empty" data-role="empty">まだ号がありません。</p>}
+      </div>
+      <div class="issue-layout words-layout" data-role="word-front" data-issue-count={issueCount} data-topic-count={topics.length}>
+        <header class="words-head">
+          <h2 class="words-title">語でたどる</h2>
+          <p class="words-lead">
+            {issueCount}号の{topics.length}トピックを、よく出た語ごとに並べています。1つのトピックは、持っている語のうち先に書かれた語の欄に1回だけ出ます。
+          </p>
+        </header>
+        <aside class="issue-rail">
+          <WordContents keywords={keywords} front={front} />
+          <a class="side-more" href="/keywords" data-role="keywords-link">キーワード一覧<Icon name="arrow" /></a>
+          <PushBlock />
+        </aside>
+        <div class="issue-topics word-sections">
+          {front.sections.map((section) => (
+            <WordSectionView section={section} />
+          ))}
+          {front.others.length > 0 && <OtherTopics topics={front.others} />}
+        </div>
+      </div>
+      <a class="front-more" href={archivePath()} data-role="archive-link">
+        バックナンバーを見る<Icon name="arrow" />
+      </a>
     </Layout>
   );
 }
