@@ -1,6 +1,6 @@
 # 状態の受け口（/api/state）
 
-送信の回を別の台で動かすときに、取得の回と送信の回が状態を受け渡す口である。取得の回は Mac mini の `digest.py --collect` で、送信の回は Yonabe の `digest.py --state remote` である。口の形は konaito/x-tl-digest#16 の「つなぎ目」の C で決めてある。この文書は、C が決めていない細かい点を決める。形を変えるときは、先に #16 を直す。
+送信の回を別の台で動かすときに、取得の回と送信の回が状態を受け渡す口である。取得の回は手元の Mac の `digest.py --collect` で、送信の回は Yonabe の `digest.py --state remote` である。口の形は konaito/x-tl-digest#16 の「つなぎ目」の C で決めてある。この文書は、C が決めていない細かい点を決める。形を変えるときは、先に #16 を直す。
 
 要求と応答の例は `tests/fixtures/state/` にある。`web/tests` と `tests/`（pytest）の両方がこの例を読む。
 

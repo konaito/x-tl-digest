@@ -96,7 +96,7 @@ class Stub:
 
 
 def seed_collect_db(path: Path, schema: str) -> None:
-    """取得の回の台（Mac mini）の DB。判定前の投稿4件と、まだ受け口に送っていない取得の回1件。"""
+    """取得の台の DB。判定前の投稿4件と、まだ受け口に送っていない取得の回1件。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     stamp = now.isoformat(timespec="seconds")
