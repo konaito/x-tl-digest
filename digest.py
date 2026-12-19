@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import fcntl
 import html
+import http.client
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import sys
 import time
 import tomllib
 import traceback
+import unicodedata
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -234,7 +236,7 @@ SUMMARY_PROMPT = """XのおすすめTLに流れてきた投稿から、読み手
    - summary: 何が起きたか、何が新しいかを2〜4文で。投稿に書かれている事実だけを使い、投稿にない数値や固有名詞を足さない。
    - take: このダイジェストを書いているあなた（AI）自身の所感を、一人称で1〜3文。読み手の開発を日々手伝う立場として、この話題であなたが読み手を手伝える力が変わるかを率直に書く。すでに知っていたことか初めて知ったことか、読み手の作業を手伝うときに具体的に何を変えるか、または何も変わらないかを書く。変わらないなら「自分には変化なし」と書いてよい。読み手がなぜ知るべきかの説明や、読み手への勧めは書かない。
    - tweet_ids: 根拠になる主要ツイートの id を重要な順に最大3件。入力にある id だけを使う。
-   - source_urls: NotebookLM に入れて深掘りできる外部URL。入力の urls にあるものだけを使い、x.com と twitter.com のURLは除く。なければ空配列。
+   - source_urls: NotebookLM に入れて深掘りできる外部URL。入力の urls にあるものだけを使い、x.com と twitter.com のURLは除く。なければ空配列。{keyword_rule}
 4. 日本語の常体で書く。
 
 投稿:
@@ -255,7 +257,7 @@ What to do:
    - summary: what happened and what is new, in 2 to 4 sentences. Use only facts stated in the posts. Do not add numbers or proper nouns that are not in the posts.
    - take: your own take as the AI writing this digest, in the first person, 1 to 3 sentences. As someone who helps the reader with development every day, say frankly whether this topic changes how well you can help the reader. Say whether you already knew it or are learning it now, and what you will concretely do differently when helping with the reader's work, or that nothing changes. If nothing changes, you may write "No change for me." Do not explain why the reader should know this, and do not give the reader advice.
    - tweet_ids: the ids of up to 3 main supporting tweets, most important first. Use only ids from the input.
-   - source_urls: external URLs that can be loaded into NotebookLM for a deeper look. Use only URLs from the input's urls, excluding x.com and twitter.com URLs. If there are none, use an empty array.
+   - source_urls: external URLs that can be loaded into NotebookLM for a deeper look. Use only URLs from the input's urls, excluding x.com and twitter.com URLs. If there are none, use an empty array.{keyword_rule}
 4. Write in English.
 
 Posts:
@@ -263,6 +265,34 @@ Posts:
 """
 
 SUMMARY_PROMPTS = {"ja": SUMMARY_PROMPT, "en": SUMMARY_PROMPT_EN}
+
+KEYWORD_GUIDES = {
+    "ja": (
+        "固有名詞、製品名、サービス名、技術用語を、投稿に出てくる元の表記で書く（例: Claude Code、Node.js、OIDC、CI/CD）。"
+        "版の番号は付けず、製品やモデルの系列の名前で書く（例: Bun v1.5 は Bun、Node.js 26系 は Node.js、Claude Opus 5.5 は Claude Opus）。"
+        "名前の一部だけを書かない（例: Gemini Helium を Helium に、Google AI Ultra を Ultra にしない）。"
+        "「発表」「公開」「AI」だけのような一般語と、数値、設定値、CVE 番号のようなその回にしか出ない細部は入れない。"
+        "投稿にない固有名詞は足さない。1語は40字以内にし、同じ語を重ねない。当てはまる語がなければ空配列。"
+    ),
+    "en": (
+        "Use proper nouns, product names, service names, and technical terms, spelled as they appear in the posts "
+        "(e.g. Claude Code, Node.js, OIDC, CI/CD). Leave out version numbers and use the name of the product or model "
+        "line (e.g. Bun for Bun v1.5, Node.js for Node.js 26, Claude Opus for Claude Opus 5.5). "
+        "Do not write only part of a name (e.g. do not shorten Gemini Helium to Helium or Google AI Ultra to Ultra). "
+        "Do not include a generic word alone, such as \"announcement\", \"release\", or \"AI\", or details that only "
+        "matter in this one issue, such as numbers, setting values, or CVE ids. Do not add proper nouns that are not "
+        "in the posts. Keep each word within 40 characters and do not repeat a word. If no word fits, use an empty array."
+    ),
+}
+KEYWORD_RULES = {
+    "ja": "\n   - keywords: このトピックを Web 版のキーワード索引で引くための語を、重要な順に最大5語。" + KEYWORD_GUIDES["ja"],
+    "en": "\n   - keywords: up to 5 words, most important first, for looking up this topic in the web edition's keyword "
+          "index. " + KEYWORD_GUIDES["en"],
+}
+KNOWN_KEYWORDS_HINTS = {
+    "ja": "\n     索引にすでにある語は次のとおり。同じものを指すときは、この表記をそのまま使う: {words}",
+    "en": "\n     These words are already in the index. When you mean the same thing, use the same spelling: {words}",
+}
 
 
 def log(msg: str) -> None:
@@ -661,10 +691,81 @@ def collect_failure_streak(db: sqlite3.Connection) -> int:
     ).fetchone()[0]
 
 
+# --- キーワード（Web 版の索引。取り決めは #24 と #25） ---
+
+KEYWORDS_MAX = 5
+KEYWORD_MAX_CHARS = 40
+GENERIC_KEYWORDS = {"ai", "発表", "公開"}
+KNOWN_KEYWORDS_LIMIT = 100
+KNOWN_KEYWORDS_TIMEOUT_SEC = 5
+
+
+def keyword_key(word: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", word).lower().split())
+
+
+def clean_keywords(words: object, spellings: dict[str, str] | None = None) -> list[str]:
+    """取り決め（最大5語、1〜40字、照合キーで重ならない、一般語なし）に合わせる。spellings は照合キーから表記への表。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for word in words if isinstance(words, list) else []:
+        if not isinstance(word, str):
+            continue
+        text = (spellings or {}).get(keyword_key(word)) or " ".join(word.split())
+        key = keyword_key(text)
+        if not key or key in seen or key in GENERIC_KEYWORDS or len(text) > KEYWORD_MAX_CHARS:
+            continue
+        seen.add(key)
+        out.append(text)
+        if len(out) == KEYWORDS_MAX:
+            break
+    return out
+
+
+def keywords_url(endpoint: str, limit: int = KNOWN_KEYWORDS_LIMIT) -> str:
+    return f"{endpoint.rstrip('/').rsplit('/', 1)[0]}/keywords?limit={limit}"
+
+
+def fetch_known_keywords(web_cfg: dict) -> list[str]:
+    """Web 版の索引の上位語を読む。読めなければ空にして、要約と送信を止めない。"""
+    try:
+        req = urllib.request.Request(keywords_url(web_cfg["endpoint"]), headers={"User-Agent": "x-tl-digest"})
+        with urllib.request.urlopen(req, timeout=KNOWN_KEYWORDS_TIMEOUT_SEC) as res:
+            data = json.loads(res.read().decode("utf-8", "replace"))
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        log(f"索引の語を読めなかった（候補語なしで要約する）: {one_line(str(e) or type(e).__name__, 200)}")
+        return []
+    items = data.get("keywords") if isinstance(data, dict) and data.get("ok") is True else None
+    if not isinstance(items, list):
+        log(f"索引の語の形が取り決めと違う（候補語なしで要約する）: {one_line(json.dumps(data, ensure_ascii=False), 200)}")
+        return []
+    words = [i["keyword"] for i in items if isinstance(i, dict) and isinstance(i.get("keyword"), str) and i["keyword"].strip()]
+    return list(dict.fromkeys(words))[:KNOWN_KEYWORDS_LIMIT]
+
+
+def summary_schema(with_keywords: bool) -> dict:
+    if not with_keywords:
+        return SUMMARY_SCHEMA
+    schema = json.loads(json.dumps(SUMMARY_SCHEMA))
+    item = schema["properties"]["trends"]["items"]
+    item["properties"]["keywords"] = {"type": "array", "items": {"type": "string"}}
+    item["required"].append("keywords")
+    return schema
+
+
 # --- claude -p で要約 ---
 
 
-def build_prompt(candidates: list[sqlite3.Row], summary_cfg: dict) -> str:
+def keyword_rule(known: list[str] | None) -> str:
+    if known is None:
+        return ""
+    rule = KEYWORD_RULES[LANGUAGE]
+    if known:
+        rule += KNOWN_KEYWORDS_HINTS[LANGUAGE].format(words=json.dumps(known, ensure_ascii=False))
+    return rule
+
+
+def build_prompt(candidates: list[sqlite3.Row], summary_cfg: dict, known_keywords: list[str] | None = None) -> str:
     posts = [
         {
             "id": r["id"],
@@ -681,11 +782,13 @@ def build_prompt(candidates: list[sqlite3.Row], summary_cfg: dict) -> str:
         profile=summary_cfg["profile"],
         max_trends=summary_cfg["max_trends"],
         posts=json.dumps(posts, ensure_ascii=False, indent=1),
+        keyword_rule=keyword_rule(known_keywords),
     )
 
 
-def summarize(candidates: list[sqlite3.Row], summary_cfg: dict) -> list[dict]:
-    prompt = build_prompt(candidates, summary_cfg)
+def summarize(candidates: list[sqlite3.Row], summary_cfg: dict, known_keywords: list[str] | None = None) -> list[dict]:
+    """known_keywords が None なら keywords を作らせない。[web] の無い config の指示文を変えないため（#6 の golden）。"""
+    prompt = build_prompt(candidates, summary_cfg, known_keywords)
     # --setting-sources project でユーザー設定の hook（日記・通知など）を読み込ませない。
     cmd = [
         "claude", "-p",
@@ -694,7 +797,7 @@ def summarize(candidates: list[sqlite3.Row], summary_cfg: dict) -> list[dict]:
         "--strict-mcp-config",
         "--no-session-persistence",
         "--output-format", "json",
-        "--json-schema", json.dumps(SUMMARY_SCHEMA),
+        "--json-schema", json.dumps(summary_schema(known_keywords is not None)),
     ]
     if summary_cfg["model"]:
         cmd += ["--model", summary_cfg["model"]]
@@ -708,14 +811,22 @@ def summarize(candidates: list[sqlite3.Row], summary_cfg: dict) -> list[dict]:
     # リンクと投稿者は必ず DB の値から作るので、入力にない id や URL はここで捨てる。
     ids = {r["id"] for r in candidates}
     known_urls = {u for r in candidates for u in json.loads(r["urls"])}
+    spellings = {keyword_key(w): w for w in reversed(known_keywords or [])}
+    dropped = 0
     trends = []
     for t in result["structured_output"]["trends"]:
         t["tweet_ids"] = [i for i in t["tweet_ids"] if i in ids][:3]
         t["source_urls"] = [
             u for u in t["source_urls"] if u in known_urls and "://x.com/" not in u and "://twitter.com/" not in u
         ]
+        if known_keywords is not None:
+            raw = t.get("keywords")
+            t["keywords"] = clean_keywords(raw, spellings)
+            dropped += len(raw) - len(t["keywords"]) if isinstance(raw, list) else 0
         if t["tweet_ids"]:
             trends.append(t)
+    if known_keywords is not None:
+        log(f"キーワード: {sum(len(t['keywords']) for t in trends)}語（取り決めに合わず落とした語 {dropped}）")
     return trends
 
 
@@ -1017,7 +1128,8 @@ def build_issue(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: st
             for tid in trend["tweet_ids"]
         ]
         topics.append({"title": trend["title"], "url": posts[0]["url"], "summary": trend["summary"],
-                       "take": trend["take"], "posts": posts, "sources": trend["source_urls"]})
+                       "take": trend["take"], "posts": posts, "sources": trend["source_urls"],
+                       "keywords": clean_keywords(trend.get("keywords", []))})
     return {
         "id": f"{sent_at.astimezone(JST):%Y-%m-%d-%H%M}",
         "sent_at": sent_at.isoformat(),
@@ -1055,6 +1167,9 @@ def post_issue(endpoint: str, token: str, issue: dict) -> int:
         data = None
     if status not in (200, 201) or not isinstance(data, dict) or data.get("ok") is not True:
         raise WebError(f"Web版の API が HTTP {status} で載せたと返さなかった: {one_line(raw, 200)}", status)
+    dropped = data.get("keywords_dropped")
+    if isinstance(dropped, int) and not isinstance(dropped, bool) and dropped >= 1:
+        log(f"Web版が取り決めに合わない keywords を {dropped}語 捨てて載せた: {issue.get('id')}")
     return status
 
 
@@ -1815,7 +1930,8 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
             return
 
         stage = Stage.SUMMARIZE
-        trends = summarize(candidates, cfg["summary"])
+        known_keywords = fetch_known_keywords(web_cfg) if web_cfg.get("enabled") else None
+        trends = summarize(candidates, cfg["summary"], known_keywords)
         stats["trends"] = len(trends)
         log(f"トレンド: {stats['trends']}件")
         if not trends:

@@ -150,6 +150,10 @@ macOS 以外では、URL を `X_TL_DIGEST_MAIL_URL` に、token を `X_TL_DIGEST
 
 号の JSON は `id`、`sent_at`、`subject`、`title`、`stats`、`language`、`source`、`topics` を持つ。`source` は `"digest"` になる。`id` は送った時刻を日本時間にした `YYYY-MM-DD-HHMM` で、`timezone` の設定では変わらない。`topics` は Discord とメールと同じトピックで、見出し、要約、所感、主要ツイート、ソースを持つ。
 
+各トピックは、Web 版のキーワード索引のための `keywords`（語の配列）も持つ。1トピックに最大5語、1語は1〜40字で、同じトピックの中で照合キー（NFKC、小文字、空白を1つにそろえたもの）が重ならない。`[web]` が有効な回だけ、要約の指示に語の選び方を足し、`endpoint` と同じ場所の `/api/keywords?limit=100` から索引の上位語を読んで、同じ表記を使わせる。この読み出しは5秒で打ち切り、読めなければ候補語なしで要約する。`claude -p` が返した語は、送る前に取り決めに合わせて整える。`keywords` はメールと Discord には出ない。
+
+`keywords` の無い過去の号には、`tools/keywords_backfill.py` で語を付ける。`build` は Web 版に GET だけを送り、原本と、語を付けた号の JSON を本体の checkout の `artifacts/keywords-backfill/<実行時刻>/` に書く。`check <ディレクトリ>` は、語を付けた号が取り決めに合い、`keywords` 以外が原本と同じかを確かめる。`post <ディレクトリ> --base <URL>` は、同じ確かめを全部の号で通してから `POST /api/issues` に送る。
+
 受け取り API の token を Keychain に入れる。
 
 ```sh

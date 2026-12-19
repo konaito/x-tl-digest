@@ -152,6 +152,10 @@ After Discord and email, a send run can post the digest it sent to a web archive
 
 The JSON has `id`, `sent_at`, `subject`, `title`, `stats`, `language`, `source`, and `topics`. `source` is `"digest"`. `id` is the send time in Japan time as `YYYY-MM-DD-HHMM`, whatever `timezone` is set to. `topics` are the same topics as in Discord and the email, each with its headline, summary, take, key posts, and sources.
 
+Each topic also has `keywords`, an array of words for the web archive's keyword index: at most 5 words per topic, each 1 to 40 characters, with no two words in a topic sharing a match key (NFKC, lowercase, single spaces). Only when `[web]` is enabled does the summary prompt add the rules for choosing words, and the run reads the index's top words from `/api/keywords?limit=100` next to `endpoint` so the same spellings are reused. That read gives up after 5 seconds; if it fails, the summary goes on without the list. Words from `claude -p` are cleaned to the rules before posting. `keywords` never appear in Discord or the email.
+
+To add words to past digests that have no `keywords`, use `tools/keywords_backfill.py`. `build` sends only GET requests to the web archive and writes the originals and the digests with words to `artifacts/keywords-backfill/<run time>/` in the main checkout. `check <dir>` confirms that the words follow the rules and that everything except `keywords` matches the original. `post <dir> --base <URL>` runs the same check on every digest first, then posts them to `POST /api/issues`.
+
 Put the API token in the Keychain.
 
 ```sh

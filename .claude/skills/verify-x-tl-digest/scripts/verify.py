@@ -179,6 +179,15 @@ def scenario_now(name: str) -> datetime:
     return datetime.now(zone).replace(tzinfo=None)
 
 
+def keywords_ok(digest, keywords) -> bool:
+    if not isinstance(keywords, list) or len(keywords) > digest.KEYWORDS_MAX:
+        return False
+    if not all(isinstance(w, str) and w.strip() and len(w) <= digest.KEYWORD_MAX_CHARS for w in keywords):
+        return False
+    keys = [digest.keyword_key(w) for w in keywords]
+    return len(keys) == len(set(keys))
+
+
 def run(scenario: str, fake_claude: bool) -> int:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     evid = evidence_root() / f"{stamp}-{scenario}{'-fake-claude' if fake_claude else ''}"
@@ -247,7 +256,12 @@ def run(scenario: str, fake_claude: bool) -> int:
                 "Web版の号の id が日本時間の YYYY-MM-DD-HHMM": (
                     issue_at is not None and abs(issue_at - jst_now) < timedelta(minutes=30)),
                 "Web版の号のトピック数が embed の数と同じ": issue is not None and len(issue["topics"]) == len(titles),
+                "Web版の号の keywords が取り決め（最大5語、1〜40字、照合キーで重ならない）に合う": (
+                    issue is not None and all(keywords_ok(digest, t.get("keywords")) for t in issue["topics"])),
             }
+            if not fake_claude:
+                web_checks["Web版の号の keywords に語が1つ以上ある"] = (
+                    issue is not None and any(t.get("keywords") for t in issue["topics"]))
         else:
             web_checks = {"[web] が無いので Web版の号を書き出していない": issue is None}
 
