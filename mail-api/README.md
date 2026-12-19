@@ -20,7 +20,7 @@ The sender address, the allowed recipients, and the token are not in the code. T
 |---|---|---|
 | `TOKEN` | Yes | A random value that callers must present. At least 32 characters |
 | `ALLOWED_TO` | Yes | Recipients the API may send to, separated by commas. When empty, every recipient is refused |
-| `FROM` | No | The sender address: an address added under "Send mail as" in Gmail settings (Accounts and Import). When omitted, mail is sent from the address of the account that deployed the app |
+| `FROM` | No | The sender address: an address added under "Send mail as" in Gmail settings (Accounts and Import). When omitted, mail is sent from the address of the account that deployed the app. Leave it out to send from the account's own address |
 | `SENDER_NAME` | No | The default display name of the sender. A `name` in the request takes precedence. With neither, Gmail uses the account's name |
 
 Create the token with `openssl rand -hex 32`. Put the same value in the `TOKEN` script property and on the x-tl-digest side.
