@@ -1,0 +1,4 @@
+{
+  "disable": ["font-size", "spacing-grid", "raw-color"],
+  "reason": "public/style.css は Codex の作り直しの見た目（本人が選んだ）を正とし、13px や 15px などの字の段、4px の倍数でない余白、:root の外の灰色を持つ。2026-12-20 に Codex のままの CSS で ui-lint が 83 件を出し、語のトップで足した分も Codex の段と値に合わせた"
+}

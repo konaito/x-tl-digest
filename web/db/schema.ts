@@ -111,3 +111,16 @@ export const pushSubscriptions = sqliteTable("push_subscriptions", {
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
+
+// トピックのソースのページから取った og:image の URL。画像そのものは置かない。image_url が null の行は、取りに行って画像が無かったか断られた印で、取り直しを止める
+export const sourceImages = sqliteTable(
+  "source_images",
+  {
+    url: text("url").primaryKey(),
+    imageUrl: text("image_url"),
+    status: text("status").notNull(),
+    attempts: integer("attempts").notNull(),
+    checkedAt: text("checked_at").notNull(),
+  },
+  (t) => [index("source_images_status_checked_idx").on(t.status, t.checkedAt)],
+);

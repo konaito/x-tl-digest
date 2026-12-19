@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { escapeLike, matchTopics } from "../src/search";
+import { matchTopics } from "../src/search";
 import { atomFeed, issueMarkdown, llmsTxt } from "../src/text";
 import { sampleIssue } from "./sample";
 
@@ -54,10 +54,6 @@ describe("llmsTxt", () => {
 });
 
 describe("search", () => {
-  test("LIKE の特殊文字を逃がす", () => {
-    expect(escapeLike("100%_\\")).toBe("100\\%\\_\\\\");
-  });
-
   test("見出し、要約、所感に語を含むトピックだけ返す", () => {
     expect(matchTopics(sampleIssue(), "NODE").map((t) => t.index)).toEqual([0]);
     expect(matchTopics(sampleIssue(), "所感の").map((t) => t.index)).toEqual([0]);

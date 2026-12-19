@@ -2,6 +2,7 @@ import { defineHandler } from "void";
 import { env } from "void/env";
 import { isAuthorized } from "../../src/auth";
 import { isIssueId, parseIssue } from "../../src/issue";
+import { queueSourceImages, sourceFetcher } from "../../src/og-image";
 import { notifyIfNew, pushConfig } from "../../src/push";
 import { listIssues, upsertIssue } from "../../src/store";
 
@@ -50,6 +51,7 @@ export const POST = defineHandler(async (c) => {
   if (!parsed.ok) return c.json({ ok: false, error: "Issue の形が取り決めと違う", problems: parsed.problems }, 400);
   const { created } = await upsertIssue(parsed.issue);
   notifyIfNew(parsed.issue, created, new Date(), pushConfig(env, new URL(c.req.url).origin));
+  queueSourceImages(parsed.issue, sourceFetcher(env.SOURCE_FETCH_TEST_ORIGIN));
   const dropped = parsed.keywordsDropped > 0 ? { keywords_dropped: parsed.keywordsDropped } : {};
   return c.json({ ok: true, id: parsed.issue.id, created, ...dropped }, created ? 201 : 200);
 });

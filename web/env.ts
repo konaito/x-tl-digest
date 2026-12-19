@@ -13,4 +13,6 @@ export default defineEnv({
   VAPID_PRIVATE_KEY: string().optional(),
   // 手元の検証だけで使う。loopback の http の URL を入れると、通知を push のサービスでなくこの受け口に送る。ほかの値は無視する
   PUSH_TEST_RECEIVER: string().optional(),
+  // 手元の検証だけで使う。loopback の http の URL を入れると、ソースのページの og:image を本物のサイトでなくここへ取りに行く（src/og-image.ts）。ほかの値は無視する
+  SOURCE_FETCH_TEST_ORIGIN: string().optional(),
 });

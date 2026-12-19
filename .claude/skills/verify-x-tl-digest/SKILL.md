@@ -84,9 +84,19 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-local
 uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-prod
 ```
 
-- `web-local`: 空の D1 でトップ、`/archive`、`/keywords`、`/api/keywords` を見る。作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件。トピックの語つき）を POST し、401、400、201、200（上書き）を見る。そのあとトップ（最新2号）、`/archive`、号のページ、出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API、キーワード索引、語ごとのページ、`/api/keywords` を見て、幅390と1280でスクショを撮る。38件を足して41号にし、`/archive` のページ送り、feed の20件、`/?before=` の 301、top-keywords の20語、`/api/keywords` の limit を見る。最後に、捨てる語と落とす投稿の画像を含む号を送り、整えて受け取ることを見る。通知と PWA の項目は次のとおりである。号を送る前に、通知の口（`/api/push/key` と `/api/push/subscriptions`）の 200、201、400、413 を見て、受け口に購読5件を登録する。トップの head と通知の欄、manifest、アイコン、`/sw.js` を見て、headless のブラウザで service worker の登録を見る。いちばん最後に `sent_at` が今の号を送り、受け口に届いた通知を復号して数える。約590項目ある（2026-12-20 に591項目だった。うち通知と PWA は69項目。投稿の画像の項目を足して592項目になった）。
-- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、トップの最新2号、`/archive` とページ送り、`/?before=` の 301、`/keywords`、`/api/keywords?limit=5`、各画面と出口の状態コードと content-type、data 属性、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。2026-12-20 のデプロイ前の本番では173項目だった。トップに section が無かったため、号ごとの項目が出ていない。キーワードの版のデプロイ後は192項目だった（2026-12-20 に1回測った）。本番の号の数でも項目の数が少し変わる。本番が新しい構造にデプロイされる前は、新しい項目が FAIL になる。PWA と通知の項目（manifest、アイコン、`/sw.js`、head の manifest の link、通知の欄、service worker の登録、`/api/push/key` の 200 か 503、`{}` の購読の 400 か 503、登録の無い endpoint の解除の 200 と `deleted: false`）も、通知の版が本番に出る前は FAIL になる。通知の版が本番に出る前の 2026-12-20 の本番では212項目だった。既存の192項目は全部 PASS し、足した20項目のうち19項目が FAIL した。PASS したのは、ブラウザでトップを開けた1項目だけである。
+- `web-local`: 空の D1 でトップ、`/archive`、`/keywords`、`/api/keywords` を見る。作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件。トピックの語つき）を POST し、401、400、201、200（上書き）を見る。そのあとトップ（最新の号と語の欄）、`/archive`、号のページ、出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API、キーワード索引、語ごとのページ、`/api/keywords` を見て、幅390と1280でスクショを撮る。38件を足して41号にし、`/archive` のページ送り、feed の20件、`/?before=` の 301、語の欄と top-keywords、`/api/keywords` の limit を見る。最後に、捨てる語と落とす投稿の画像を含む号を送り、整えて受け取ることを見る。通知と PWA の項目は次のとおりである。号を送る前に、通知の口（`/api/push/key` と `/api/push/subscriptions`）の 200、201、400、413 を見て、受け口に購読5件を登録する。トップの head と通知の欄、manifest、アイコン、`/sw.js` を見て、headless のブラウザで service worker の登録を見る。いちばん最後に `sent_at` が今の号を送り、受け口に届いた通知を復号して数える。約590項目ある（2026-12-20 に591項目だった。うち通知と PWA は69項目。投稿の画像の項目を足して592項目になった）。
+- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、トップの最新の号と語の欄（新しい120号の `.json` と突き合わせる）、`/archive` とページ送り、`/?before=` の 301、`/keywords`、`/api/keywords?limit=5`、各画面と出口の状態コードと content-type、data 属性、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。2026-12-20 のデプロイ前の本番では173項目だった。トップに section が無かったため、号ごとの項目が出ていない。キーワードの版のデプロイ後は192項目だった（2026-12-20 に1回測った）。本番の号の数でも項目の数が少し変わる。本番が新しい構造にデプロイされる前は、新しい項目が FAIL になる。PWA と通知の項目（manifest、アイコン、`/sw.js`、head の manifest の link、通知の欄、service worker の登録、`/api/push/key` の 200 か 503、`{}` の購読の 400 か 503、登録の無い endpoint の解除の 200 と `deleted: false`）も、通知の版が本番に出る前は FAIL になる。通知の版が本番に出る前の 2026-12-20 の本番では212項目だった。既存の192項目は全部 PASS し、足した20項目のうち19項目が FAIL した。PASS したのは、ブラウザでトップを開けた1項目だけである。
 - `web-local` と `web-prod` には `--fake-claude` を付けない。付けると引数の誤りで止まる。
+
+```sh
+uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-preview
+uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-preview --backfill
+```
+
+- `web-preview`: トップの見た目を、本番の公開済みの号で確かめる。`web-local` と同じ手順で `web/` の写しを手元の D1 と vite で立て、本番の `/api/issues` と各号の `.json` を GET して（最大200号）、写しに古い順で POST する。本番には GET だけを送る。トップの全トピックが1回ずつ出ることを見て、幅390と1280で、先頭、全体（`--full`）、語の欄の `#w1` と `#w3`、そのほかの欄を撮る。X の投稿の画像の帯がある語の欄があれば、それも撮る。サムネの img の読めた数と読めなかった数、通知の欄と語の欄の縦の位置を `summary.json` の `thumb_states` に残し、両幅で通知の欄が語の欄より上にあることを見る。最後に前面のアプリが変わっていないことを見る。
+- 公開済みの号に投稿の画像が1枚も無いときだけ、最新の号の先頭3トピックの投稿に、X の開発者向け文書の例の画像（`pbs.twimg.com/media/DOhM30VVwAEpIHq`）を足してから POST する。足したトピックは `summary.json` の `stand_in_post_images` に残る。撮った画像に写る X の画像は、その投稿の画像ではない。
+- `--backfill` を付けると、POST の後に写しの `POST /api/source-images/backfill` を remaining が0になるまで（最大40回）呼び、手元からソースのページの og:image を本物のサイトに取りに行く。サムネつきで撮るときに使う。取れる率は Cloudflare から取る本番と違う。埋め戻しの後の source_images の status ごとの行数を `summary.json` の `source_images` に残す。
+- 2026-12-20 に1回流したとき、61号と386トピックで27項目が PASS し、`--full` の画像は高さが約39000px になった。
 
 ```sh
 uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run state-local

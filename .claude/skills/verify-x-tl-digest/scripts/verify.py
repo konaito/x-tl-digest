@@ -31,7 +31,7 @@ REPO = Path(__file__).resolve().parents[4]
 CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 LOG_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (.*)$")
 
-WEB_SCENARIOS = ("web-local", "web-prod")
+WEB_SCENARIOS = ("web-local", "web-prod", "web-preview")
 STATE_SCENARIOS = ("state-local",)
 
 SCENARIOS = {
@@ -343,6 +343,7 @@ def main() -> int:
     r = sub.add_parser("run")
     r.add_argument("scenario", choices=sorted(SCENARIOS) + list(WEB_SCENARIOS) + list(STATE_SCENARIOS))
     r.add_argument("--fake-claude", action="store_true")
+    r.add_argument("--backfill", action="store_true")
     args = parser.parse_args()
     if args.cmd == "doctor":
         return doctor()
@@ -357,7 +358,7 @@ def main() -> int:
             parser.error("--fake-claude は web-local と web-prod には付けない")
         import verify_web
 
-        return verify_web.run(args.scenario, REPO, evidence_root())
+        return verify_web.run(args.scenario, REPO, evidence_root(), backfill=args.backfill)
     return run(args.scenario, args.fake_claude)
 
 
