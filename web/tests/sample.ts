@@ -17,6 +17,7 @@ export function sampleIssue(overrides: Partial<Issue> = {}): Issue {
         take: "所感の本文",
         posts: [{ author: "example", url: "https://x.com/example/status/1", text: "1行の\n本文" }],
         sources: ["https://example.com/a?b=1&c=2"],
+        keywords: [],
       },
       {
         title: "二つ目",
@@ -25,6 +26,7 @@ export function sampleIssue(overrides: Partial<Issue> = {}): Issue {
         take: "",
         posts: [],
         sources: [],
+        keywords: [],
       },
     ],
     ...overrides,

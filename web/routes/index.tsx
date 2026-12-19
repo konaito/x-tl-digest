@@ -1,13 +1,13 @@
 import { defineHandler } from "void";
-import { isIssueId } from "../src/issue";
 import { htmlResponse } from "../src/respond";
-import { PAGE_SIZE } from "../src/limits";
-import { listIssues } from "../src/store";
-import { IndexPage } from "../src/ui";
+import { FRONT_ISSUES, FRONT_KEYWORDS } from "../src/limits";
+import { latestIssues, topKeywords } from "../src/store";
+import { archiveRedirect } from "../src/text";
+import { FrontPage } from "../src/ui";
 
 export const GET = defineHandler(async (c) => {
-  const raw = c.req.query("before");
-  const before = raw && isIssueId(raw) ? raw : undefined;
-  const page = await listIssues(before, PAGE_SIZE);
-  return htmlResponse(<IndexPage items={page.items} next={page.next} before={before} />);
+  const moved = archiveRedirect(c.req.query("before"));
+  if (moved) return new Response(null, { status: 301, headers: { location: moved } });
+  const [issues, keywords] = await Promise.all([latestIssues(FRONT_ISSUES), topKeywords(FRONT_KEYWORDS)]);
+  return htmlResponse(<FrontPage issues={issues} keywords={keywords} />);
 });

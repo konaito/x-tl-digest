@@ -1,4 +1,4 @@
-import { type Issue, issueTime } from "./issue";
+import { type Issue, isIssueId, issueTime } from "./issue";
 import { FEED_SIZE } from "./limits";
 import type { IssueSummary } from "./store";
 
@@ -9,8 +9,8 @@ export const SITE = {
 };
 
 export const LABELS = {
-  ja: { take: "AIの所感", posts: "主要ツイート", sources: "ソース", topics: "トピック", toc: "目次" },
-  en: { take: "AI's take", posts: "Key posts", sources: "Sources", topics: "topics", toc: "Contents" },
+  ja: { take: "AIの所感", posts: "主要ツイート", sources: "ソース", topics: "トピック", toc: "目次", keywords: "キーワード", goDeeper: "続きを読む", readIssue: "号のページで読む" },
+  en: { take: "AI's take", posts: "Key posts", sources: "Sources", topics: "topics", toc: "Contents", keywords: "Keywords", goDeeper: "Go deeper", readIssue: "Read the issue" },
 } as const;
 
 export function issuePath(id: string, ext: "" | ".json" | ".md" = ""): string {
@@ -33,6 +33,7 @@ export function issueMarkdown(issue: Issue, origin: string): string {
   issue.topics.forEach((topic, i) => {
     lines.push("", `## ${i + 1}. ${oneLine(topic.title)}`, "", `<${topic.url}>`, "", topic.summary.trim());
     if (topic.take) lines.push("", `**${label.take}**: ${topic.take.trim()}`);
+    if (topic.keywords.length) lines.push("", `**${label.keywords}**: ${topic.keywords.join(", ")}`);
     if (topic.posts.length) {
       lines.push("", `**${label.posts}**`, "");
       for (const post of topic.posts) lines.push(`- [@${post.author}](${post.url}) ${oneLine(post.text)}`);
@@ -112,7 +113,12 @@ export function llmsTxt(latest: IssueSummary[], origin: string): string {
     "",
     "## 読み方",
     "",
+    `- [最新の2号](${origin}/): 見出し、要約、所感、キーワードを展開したトップ（HTML）`,
+    `- [バックナンバー](${origin}/archive): 号の一覧（HTML）。\`?before=<id>\` で続きを読む`,
     `- [号の一覧（JSON）](${origin}/api/issues): 新しい順。\`?before=<id>\` で続きを読む`,
+    `- [キーワード索引](${origin}/keywords): トピックに付いた語を、出たトピックの数の多い順に並べたもの（HTML）`,
+    `- [キーワードの一覧（JSON）](${origin}/api/keywords): 語と出たトピックの数。多い順。\`?limit=<1〜500>\``,
+    `- 語が出たトピック: \`${origin}/keywords?k=<語>\`（HTML）`,
     `- [Atom フィード](${origin}/feed.xml): 最新 ${FEED_SIZE} 号の全文`,
     `- 号の Markdown: \`${origin}/issues/<id>.md\``,
     `- 号の JSON: \`${origin}/issues/<id>.json\``,
@@ -130,4 +136,17 @@ export function llmsTxt(latest: IssueSummary[], origin: string): string {
     "",
   ];
   return lines.join("\n");
+}
+
+export function keywordPath(keyword: string): string {
+  return `/keywords?k=${encodeURIComponent(keyword)}`;
+}
+
+export function archivePath(before?: string): string {
+  return before ? `/archive?before=${before}` : "/archive";
+}
+
+export function archiveRedirect(before: string | undefined): string | undefined {
+  if (before === undefined) return undefined;
+  return archivePath(isIssueId(before) ? before : undefined);
 }
