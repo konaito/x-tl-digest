@@ -115,14 +115,14 @@ export async function latestIssues(limit: number): Promise<Issue[]> {
   return rows.map((row) => issueFromBody(row.body));
 }
 
-const FRONT_TOPICS = `
+export const FRONT_TOPICS = `
   WITH recent AS MATERIALIZED (SELECT id, body FROM issues ORDER BY id DESC LIMIT ?1)
   SELECT r.id AS issueId, t.key + 1 AS topic,
          json_extract(t.value, '$.title') AS title,
          json_extract(t.value, '$.summary') AS summary,
          json_extract(t.value, '$.keywords') AS keywords,
-         (SELECT s.image_url FROM json_each(t.value, '$.sources') src JOIN source_images s ON s.url = src.value
-          WHERE s.status = 'ok' AND s.image_url IS NOT NULL ORDER BY src.key LIMIT 1) AS thumb,
+         (SELECT s.image_url FROM json_each(t.value, '$.sources') src CROSS JOIN source_images s ON s.url = src.value
+          WHERE +s.status = 'ok' AND s.image_url IS NOT NULL ORDER BY src.key LIMIT 1) AS thumb,
          (SELECT json_group_array(img.value) FROM json_each(t.value, '$.posts') p, json_each(p.value, '$.images') img) AS postImages
   FROM recent r, json_each(r.body, '$.topics') t
   ORDER BY r.id DESC, t.key ASC
