@@ -1,0 +1,51 @@
+{
+  "collect": {
+    "source": "mac-mini",
+    "local_run_id": 380,
+    "started_at": "2026-12-20T00:50:00+00:00",
+    "finished_at": "2026-12-20T00:50:27+00:00",
+    "status": "collected",
+    "fetched": 89,
+    "inserted": 2,
+    "classified": 0,
+    "errors": []
+  },
+  "tweets": [
+    {
+      "id": "1869000000000000000",
+      "author": "example",
+      "author_name": "Example",
+      "text": "本文",
+      "quoted_text": null,
+      "lang": "ja",
+      "created_at": "2026-12-20T00:31:00+00:00",
+      "likes": 10,
+      "retweets": 2,
+      "views": 1000,
+      "urls": ["https://example.com/"],
+      "fetched_at": "2026-12-20T00:50:16+00:00",
+      "p_tech": null,
+      "p_worth": null,
+      "importance": null,
+      "classified_at": null
+    },
+    {
+      "id": "1869000000000000001",
+      "author": "another",
+      "author_name": "Another",
+      "text": "二つ目の本文",
+      "quoted_text": "@quoted: 引用の本文",
+      "lang": "ja",
+      "created_at": "2026-12-20T00:35:00+00:00",
+      "likes": 0,
+      "retweets": 0,
+      "views": null,
+      "urls": [],
+      "fetched_at": "2026-12-20T00:50:16+00:00",
+      "p_tech": 0.91,
+      "p_worth": 0.62,
+      "importance": 2.4,
+      "classified_at": "2026-12-20T00:50:20+00:00"
+    }
+  ]
+}

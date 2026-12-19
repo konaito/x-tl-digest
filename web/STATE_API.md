@@ -1,0 +1,95 @@
+# 状態の受け口（/api/state）
+
+送信の回を別の台で動かすときに、取得の回と送信の回が状態を受け渡す口である。取得の回は手元の Mac の `digest.py --collect` で、送信の回は Yonabe の `digest.py --state remote` である。口の形は konaito/x-tl-digest#16 の「つなぎ目」の C で決めてある。この文書は、C が決めていない細かい点を決める。形を変えるときは、先に #16 を直す。
+
+要求と応答の例は `tests/fixtures/state/` にある。`web/tests` と `tests/`（pytest）の両方がこの例を読む。
+
+## 共通
+
+- 根は `/api/state` である。
+- `Authorization: Bearer <STATE_API_TOKEN>` を付ける。Worker の秘密の `STATE_API_TOKEN` が無いか32文字未満なら、全部の口が 401 を返す。`NEWS_API_TOKEN` では通らない。
+- 応答には `Cache-Control: no-store` を付ける。
+- 本文は 1,000,000 バイトまでで、超えたら 413 を返す。
+- 失敗の応答は `{"ok": false, "error": "<種類>", "problems": [{"path": "...", "message": "..."}]}` である。`problems` は 400 の `invalid` のときだけ付く。
+
+| 状態 | `error` | 場合 |
+| --- | --- | --- |
+| 400 | `invalid_json` | 本文が JSON でない |
+| 400 | `invalid` | 形が違う |
+| 401 | `unauthorized` | token が無い、違う、Worker の秘密が無い |
+| 404 | `not_found` | 送信の回の `id` が無いか、数字でない |
+| 409 | `recent_send` | C3 で、6時間以内に始まった `posted` か `running` の送信の回がある |
+| 409 | `send_closed` | C4 で、送信の回が `running` でなく、書き換えが許されない |
+| 413 | `too_large` | 本文が大きすぎる |
+
+### 時刻
+
+受け口に入る時刻は、オフセットつきの ISO 8601 で受ける。保存するときと返すときは、UTC の秒までの `YYYY-MM-DDTHH:MM:SS+00:00` にそろえる。`digest.py` の `now_iso()` と同じ形である。秒より細かい値は切り捨てる。Worker が自分で作る今の時刻も、同じ形にする。受け口は時刻を文字列のまま比べるので、`toISOString()` の `.000Z` の形を表に入れない。
+
+### D1 の上限
+
+D1 は1つの文に結べる値が100個までである。行の並びを受ける口は、配列を JSON の文字列1つにして `json_each(?)` で読むか、1行1文を `batch` にまとめる。1行ずつ `await` する繰り返しは書かない。
+
+## 表
+
+| 表 | 中身 | 一意 |
+| --- | --- | --- |
+| `state_tweets` | C1 の `tweets` の列、`send_id`、`received_at` | `id` |
+| `state_collects` | C1 の `collect` の列（`errors` は JSON の文字列）、`received_at` | `source` と `local_run_id` |
+| `state_sends` | 送信の回。`status` は `running`、`posted`、`skipped`、`failed`、`abandoned` | `id`（自動の連番） |
+| `state_pending` | 未送信のメールと号の控え | `kind` と `key` |
+
+`state_tweets` の `urls` は JSON の文字列で持ち、口では配列で受けて配列で返す。公開のページはこの4つの表を読まない。
+
+## C1 `POST /api/state/collects`
+
+- `tweets` は200件まで、`collect` と `tweets` はどちらも省ける。
+- 投稿の `id` は数字だけの30桁までの文字列である。`fetched_at` は必須で、ほかの時刻は null でもよい。判定の値（`p_tech`、`p_worth`、`importance`、`classified_at`）は null でも値でも受ける。`urls` は文字列の配列で、省けない。
+- `collect` の `source` は1〜100字、`status` は `collected` か `collect_failed` である。`fetched`、`inserted`、`classified` は0以上の整数か null である。`errors` の `stage` は100字まで（空でもよい）、`reason` は2,000字までである。字数は符号位置で数え、Python の `len` と同じになる。
+- 投稿は `id` で入れ、すでにあれば何もしない。`collect` は `source` と `local_run_id` で入れ、すでにあれば何もしない。
+- 応答は `200 {"ok": true, "tweets_inserted": <入った行の数>, "collect_inserted": <collect が新しく入ったか>}` である。`collect` を省いたときは `collect_inserted` が `false` になる。
+- 受けるたびに、入れる前に、`fetched_at` が30日より前の `state_tweets` を1回に500行まで消す。
+
+## C2 `GET /api/state/send-input?lookback_hours=36`
+
+- `lookback_hours` は1〜168の整数で、省くと36である。
+- `tweets` は、`send_id` が無く、`fetched_at` が `now - lookback_hours` より後の行である。新しい順に3,000行までを読み、`fetched_at` の古い順に並べて返す。3,000行に届いたら、それより古い行は返らない。
+- `collects` は、`posted` か `skipped` の送信の回のうち最後に始まった回より後に始まった、取得の回の結果である。送信の回が無ければ全部が対象になる。新しい方から50件を、`started_at` の古い順に並べて返す。
+- `last_collected_at` は、`status` が `collected` の取得の回の最後の `finished_at` で、無ければ null である。
+- `last_send` は、`id` の最も大きい送信の回の `id`、`status`、`started_at`、`finished_at` である。`running` も含む。無ければ null である。
+- `pending` は、`rejected` が null の控えを `kind`、`key` の順に100件まで返す。`key` は時刻の順に並ぶ形なので、同じ `kind` の中は古い順になる。
+
+## C3 `POST /api/state/sends`
+
+- 本文は `{"started_at": ...}` か、切り替えのときだけ `{"baseline": true, "started_at": ...}` である。
+- 先に、`running` のまま `started_at` から60分を過ぎた送信の回を `abandoned` にして、応答の `abandoned` に入れる。その回が送った扱いにした投稿は、そのままにする。
+- 次に、`started_at` が今から6時間以内で `posted` か `running` の送信の回が無ければ、`running` の送信の回を1件作る。あれば 409 の `recent_send` を返し、本文の `send` にその回の `id`、`status`、`started_at` を入れる。見る処理と作る処理は1つの文にする。同時に2つ来ても、作られるのは1件だけである。
+- `baseline` のときは6時間の決まりを当てない。`posted` の送信の回を1件作り、`send_id` の無い投稿を全部その回のものにする。
+- `baseline` の回と `abandoned` にした回の `finished_at` は null のままにする。
+- 応答は `201 {"ok": true, "send_id": <id>, "abandoned": [{"id": ..., "started_at": ...}]}` である。
+
+## C4 `PATCH /api/state/sends/{id}`
+
+本文は `consume`（1,000件まで）、`status`、`finished_at`、`passed`、`trends`、`discord_message_ids`、`stats`、`error` のうち1つ以上を持つ。`passed` と `trends` は0以上の整数か null、`stats` と `error` は文字列か null である。`digest.py` は `skipped` と `failed` の回の `discord_message_ids` に `[]` を送る。`digest.py` は `consume` を200件ずつに分けて送る。
+
+| いまの `status` | 本文 | 動き |
+| --- | --- | --- |
+| `running` | `consume` | `send_id` の無い行だけをこの回のものにする。`200 {"ok": true, "consumed": <数>}` |
+| `running` | `status` が `posted` か `skipped` | 回の値を書く。`200 {"ok": true}` |
+| `running` | `status` が `failed` | 回の値を書き、この回のものにした投稿の `send_id` を外す。同じ `batch` で行う |
+| `running` | `consume` も `status` も無い | 本文にある値だけを書く。`200 {"ok": true}` |
+| `posted` | `consume` が無く、`status` が無いか `posted` | `error` だけを書き換え、ほかの値は変えない。`error` が無ければ何も変えない。`200 {"ok": true}` |
+| ほか | | 409 の `send_closed`。本文の `send` に回の `id`、`status`、`started_at` を入れる |
+
+`consume` と `status` を両方持つ本文は、`consume` を先に行う。`running` かどうかは、書き換える文の中で確かめる。
+
+## C5 `PUT`・`DELETE /api/state/pending/{kind}/{key}`
+
+- `kind` は `mail` か `web` である。`key` は、`mail` が `YYYYMMDD-HHMMSS`、`web` が号の `id`（`YYYY-MM-DD-HHMM`）である。
+- `PUT` の本文は `{"body": <JSON のオブジェクト>, "rejected": <文字列か null>}` である。`rejected` は省けない。`body` の中身は検査しない。メールの控えは `to`（まだ届いていない宛先）を持ち、宛先に届くたびに縮めて書き直すためである。同じ `kind` と `key` があれば上書きする。
+- `DELETE` は、無くても `200 {"ok": true}` を返す。
+
+## C6 `PATCH /api/state/tweets`
+
+- `classified` は200件までである。`classified_at` が null の行だけを書き換える。
+- 応答は `200 {"ok": true, "updated": <書き換えた行の数>}` である。

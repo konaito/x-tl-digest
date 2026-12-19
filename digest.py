@@ -12,6 +12,7 @@ import fcntl
 import html
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -38,6 +39,8 @@ WEBHOOK_SERVICE = "x-tl-digest.discord-webhook"
 MAIL_URL_SERVICE = "claudecode-mail-proxy.url"
 MAIL_TOKEN_SERVICE = "claudecode-mail-proxy.token"
 WEB_TOKEN_SERVICE = "x-tl-digest.news-token"
+STATE_TOKEN_SERVICE = "x-tl-digest.state-token"
+CF_AI_TOKEN_SERVICE = "x-tl-digest.cf-ai-token"
 
 DEFAULT_KEYCHAIN_SERVICES = {
     "x_cookies": COOKIE_SERVICE,
@@ -45,6 +48,8 @@ DEFAULT_KEYCHAIN_SERVICES = {
     "mail_url": MAIL_URL_SERVICE,
     "mail_token": MAIL_TOKEN_SERVICE,
     "web_token": WEB_TOKEN_SERVICE,
+    "state_token": STATE_TOKEN_SERVICE,
+    "cf_ai_token": CF_AI_TOKEN_SERVICE,
 }
 SECRET_ENV = {
     "x_cookies": "X_TL_DIGEST_X_COOKIES",
@@ -52,7 +57,11 @@ SECRET_ENV = {
     "mail_url": "X_TL_DIGEST_MAIL_URL",
     "mail_token": "X_TL_DIGEST_MAIL_TOKEN",
     "web_token": "X_TL_DIGEST_WEB_TOKEN",
+    "state_token": "X_TL_DIGEST_STATE_TOKEN",
+    "cf_ai_token": "X_TL_DIGEST_CF_AI_TOKEN",
 }
+# config.toml が無い台（Yonabe の送信の回）は、config.toml の全文をこの環境変数で受ける。
+CONFIG_ENV = "X_TL_DIGEST_CONFIG"
 
 LANGUAGE = "ja"
 # 表示に使う時刻帯。DB に入れる時刻は now_iso() の UTC のままにする。select_passed が文字列のまま比べているため。
@@ -71,6 +80,7 @@ class Stage(StrEnum):
     DISCORD = "Discord送信"
     MAIL = "メール送信"
     WEB = "Web版送信"
+    STATE = "状態の受け口"
 
 
 TEXT = {
@@ -93,6 +103,9 @@ TEXT = {
         "collect_streak": "取得だけの回が{streak}回続けて失敗した。次に成功するまで、この警告は出さない。{errors}",
         "mail_failed": "メール送信失敗: {reason}。pending に保存（{name}）",
         "web_failed": "Web版への送信失敗: {reason}。pending に保存（{name}）",
+        "abandoned": "[警告] 前の送信の回（{time} に開始）が60分を過ぎても終わらなかったので打ち切った。その回が使った投稿は送り直さない",
+        "last_fetch": "最後に取得できたのは{time}",
+        "no_fetch": "取得できた回が受け口に無い",
     },
     "en": {
         "title": "Tech trends on your X timeline",
@@ -113,6 +126,9 @@ TEXT = {
         "collect_streak": "Collect runs failed {streak} times in a row. This warning will not repeat until one succeeds. {errors}",
         "mail_failed": "Sending the email failed: {reason}. Saved to pending ({name})",
         "web_failed": "Posting to the web archive failed: {reason}. Saved to pending ({name})",
+        "abandoned": "[Warning] The previous send run (started {time}) did not finish within 60 minutes and was abandoned. Posts it used will not be sent again",
+        "last_fetch": "The last successful fetch was at {time}",
+        "no_fetch": "No successful fetch has reached the state API",
     },
 }
 
@@ -126,6 +142,7 @@ STAGE_LABELS = {
         Stage.DISCORD: "Posting to Discord",
         Stage.MAIL: "Sending the email",
         Stage.WEB: "Posting to the web archive",
+        Stage.STATE: "The state API",
     },
 }
 
@@ -314,9 +331,11 @@ def save_cookies(cookies: dict, updated: dict) -> None:
 
 def load_config() -> dict:
     path = ROOT / "config.toml"
-    if not path.exists():
-        sys.exit("config.toml がない。config.example.toml を config.toml に写して書き換える。")
-    return tomllib.loads(path.read_text())
+    if path.exists():
+        return tomllib.loads(path.read_text())
+    if os.environ.get(CONFIG_ENV):
+        return tomllib.loads(os.environ[CONFIG_ENV])
+    sys.exit("config.toml がない。config.example.toml を config.toml に写して書き換える。")
 
 
 def apply_settings(cfg: dict) -> None:
@@ -337,6 +356,8 @@ def apply_settings(cfg: dict) -> None:
     web = cfg.get("web", {})
     if web.get("enabled") and not web.get("endpoint"):
         sys.exit("config.toml の [web] が enabled = true なのに endpoint が空")
+    if "state" in cfg and not cfg["state"].get("endpoint"):
+        sys.exit("config.toml の [state] に endpoint が無い")
     LANGUAGE, TZ = language, tz
     KEYCHAIN_ACCOUNT = cfg.get("keychain_account") or os.environ.get("USER", "")
     KEYCHAIN_SERVICES = DEFAULT_KEYCHAIN_SERVICES | services
@@ -449,6 +470,17 @@ def insert_tweets(db: sqlite3.Connection, rows: list[dict]) -> int:
     return db.total_changes - before
 
 
+class ApiError(RuntimeError):
+    def __init__(self, message: str, status: int | None, data: object = None):
+        super().__init__(message)
+        self.status = status
+        self.data = data
+
+    @property
+    def transient(self) -> bool:
+        return self.status is None or self.status >= 500 or self.status in (408, 429)
+
+
 # --- Clef で判定 ---
 
 
@@ -484,13 +516,78 @@ def run_clef(clef_cfg: dict, row: sqlite3.Row) -> dict:
     raise RuntimeError(f"cf ai run が3回失敗: {last_error}")
 
 
-def classify(db: sqlite3.Connection, clef_cfg: dict) -> tuple[int, int]:
+CF_API_BASE = "https://api.cloudflare.com/client/v4"
+CLEF_ATTEMPTS = 3
+CLEF_RETRY_BASE_SEC = 3.0
+
+
+def workers_ai_request(url: str, token: str, body: dict) -> dict:
+    req = urllib.request.Request(
+        url, data=json.dumps(body, ensure_ascii=False).encode(), method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": "x-tl-digest"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as res:
+            raw = res.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        body_text = e.read().decode("utf-8", "replace")
+        raise ApiError(f"Workers AI が HTTP {e.code}: {one_line(body_text, 300)}", e.code) from None
+    except OSError as e:
+        raise ApiError(f"Workers AI に接続できない: {getattr(e, 'reason', e)}", None) from None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ApiError(f"Workers AI が JSON でない応答を返した: {one_line(raw, 300)}", None) from None
+
+
+def clef_answers(data: dict) -> dict:
+    """REST の応答は Cloudflare の API の共通の包み（success、errors、result）に入っている。"""
+    if isinstance(data, dict) and data.get("success") is False:
+        raise RuntimeError(f"Workers AI が失敗を返した: {one_line(json.dumps(data.get('errors'), ensure_ascii=False), 300)}")
+    result = data.get("result") if isinstance(data, dict) else None
+    answers = result.get("answers") if isinstance(result, dict) else None
+    if not isinstance(answers, dict):
+        raise RuntimeError(f"Workers AI の応答に answers が無い: {one_line(json.dumps(data, ensure_ascii=False), 300)}")
+    return answers
+
+
+def rest_clef_runner(clef_cfg: dict, token: str):
+    """cf ai run の代わりに Workers AI の REST で判定する関数を返す。cf の無い台（Yonabe）で使う。
+
+    認証や権限の誤りのような直らないエラーを1回受けたら、残りの行は呼ばずに失敗にする。
+    """
+    if not clef_cfg.get("account_id"):
+        raise RuntimeError("config.toml の [clef] の account_id が空。Workers AI の REST で判定するときは要る")
+    url = f"{clef_cfg.get('api_base') or CF_API_BASE}/accounts/{clef_cfg['account_id']}/ai/run/{clef_cfg['model']}"
+    fatal: list[str] = []
+
+    def run(cfg: dict, row) -> dict:
+        if fatal:
+            raise RuntimeError(f"Workers AI を呼ぶのをやめた: {fatal[0]}")
+        body = clef_request(cfg, row)
+        for attempt in range(CLEF_ATTEMPTS):
+            try:
+                return clef_answers(workers_ai_request(url, token, body))
+            except ApiError as e:
+                if not e.transient:
+                    fatal.append(str(e))
+                    raise RuntimeError(str(e)) from None
+                if attempt == CLEF_ATTEMPTS - 1:
+                    raise RuntimeError(f"Workers AI が{CLEF_ATTEMPTS}回失敗: {e}") from None
+                time.sleep(CLEF_RETRY_BASE_SEC * (attempt + 1))
+        raise AssertionError("unreachable")
+
+    return run
+
+
+def classify(db: sqlite3.Connection, clef_cfg: dict, runner=None) -> tuple[int, int]:
+    runner = runner or run_clef
     rows = db.execute("SELECT * FROM tweets WHERE classified_at IS NULL").fetchall()
     if not rows:
         return 0, 0
     done, failed, errors = 0, 0, []
     with ThreadPoolExecutor(max_workers=clef_cfg["concurrency"]) as pool:
-        futures = {pool.submit(run_clef, clef_cfg, row): row["id"] for row in rows}
+        futures = {pool.submit(runner, clef_cfg, row): row["id"] for row in rows}
         for fut in as_completed(futures):
             try:
                 ans = fut.result()
@@ -859,18 +956,33 @@ def pending_recipients(pending: dict, mail_cfg: dict) -> list[str]:
     return (pending.get("mail_cfg") or mail_cfg)["to"]
 
 
-def resend_pending_emails(mail_cfg: dict) -> None:
+class FileMailPending:
+    """未送信メールの控えを data/pending_mail/ のファイルに置く。名前はファイル名。"""
+
+    def entries(self):
+        for path in sorted(PENDING_DIR.glob("*.json")) if PENDING_DIR.exists() else []:
+            yield path.name, (lambda path=path: json.loads(path.read_text()))
+
+    def save(self, name: str, pending: dict) -> None:
+        write_pending_email(PENDING_DIR / name, pending)
+
+    def drop(self, name: str) -> None:
+        (PENDING_DIR / name).unlink()
+
+
+def resend_pending_emails(mail_cfg: dict, store=None) -> None:
     """届いた宛先を1件ごとに pending から外すのは、途中で止まったときに同じ宛先へ二重に送らないため。
 
     失敗した宛先をこの回の後ろのファイルで送らないのは、宛先ごとに古い順を守るため。
     """
+    store = store or FileMailPending()
     failed: set[str] = set()
-    for path in sorted(PENDING_DIR.glob("*.json")) if PENDING_DIR.exists() else []:
+    for name, load in store.entries():
         try:
-            pending = json.loads(path.read_text())
+            pending = load()
             remaining = list(pending_recipients(pending, mail_cfg))
         except Exception as e:
-            log(f"未送信メール再送に失敗（残す）: {path.name}: {one_line(str(e), 200)}")
+            log(f"未送信メール再送に失敗（残す）: {name}: {one_line(str(e), 200)}")
             return
         for to in [to for to in remaining if to not in failed]:
             try:
@@ -878,14 +990,14 @@ def resend_pending_emails(mail_cfg: dict) -> None:
                                     pending["subject"], pending["body_text"], pending["body_html"])
             except Exception as e:
                 failed.add(to)
-                log(f"未送信メール再送に失敗（残す）: {path.name} {to}: {one_line(str(e), 200)}")
+                log(f"未送信メール再送に失敗（残す）: {name} {to}: {one_line(str(e), 200)}")
                 continue
             remaining.remove(to)
             if remaining:
-                write_pending_email(path, {**pending, "to": remaining})
+                store.save(name, {**pending, "to": remaining})
             else:
-                path.unlink()
-            log(f"未送信メール再送: {path.name} {to} {result}")
+                store.drop(name)
+            log(f"未送信メール再送: {name} {to} {result}")
 
 
 # --- Web 版 ---
@@ -918,14 +1030,8 @@ def build_issue(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: st
     }
 
 
-class WebError(RuntimeError):
-    def __init__(self, message: str, status: int | None):
-        super().__init__(message)
-        self.status = status
-
-    @property
-    def transient(self) -> bool:
-        return self.status is None or self.status >= 500 or self.status in (408, 429)
+class WebError(ApiError):
+    pass
 
 
 def post_issue(endpoint: str, token: str, issue: dict) -> int:
@@ -995,45 +1101,508 @@ def set_aside_pending_issue(path: Path, reason: str) -> None:
     log(f"Web版が受け付けない号を退避した（再送しない）: {rejected.name}: {one_line(reason, 200)}")
 
 
-def resend_pending_issues(web_cfg: dict) -> None:
+class FileWebPending:
+    """未送信の号の控えを data/pending_web/ のファイルに置く。名前はファイル名。"""
+
+    def entries(self):
+        for path in sorted(PENDING_WEB_DIR.glob("*.json")) if PENDING_WEB_DIR.exists() else []:
+            yield path.name, (lambda path=path: json.loads(path.read_text()))
+
+    def reject(self, name: str, reason: str) -> None:
+        set_aside_pending_issue(PENDING_WEB_DIR / name, reason)
+
+    def drop(self, name: str) -> None:
+        (PENDING_WEB_DIR / name).unlink()
+
+
+def resend_pending_issues(web_cfg: dict, store=None) -> None:
     """未送信の号を古い順に再送し、成功したら消す。
 
     号の中身のせいで通らないもの（400、413、読めないファイル）は退避して次へ進み、それ以外の失敗で止めて残す。
     """
-    paths = sorted(PENDING_WEB_DIR.glob("*.json")) if PENDING_WEB_DIR.exists() else []
-    if not paths:
+    store = store or FileWebPending()
+    entries = list(store.entries())
+    if not entries:
         return
     token = read_secret("web_token")
-    for path in paths:
+    for name, load in entries:
         try:
-            issue = json.loads(path.read_text())
+            issue = load()
         except ValueError as e:
-            set_aside_pending_issue(path, str(e))
+            store.reject(name, str(e))
             continue
         try:
             send_issue(web_cfg["endpoint"], token, issue)
         except WebError as e:
             if e.status in REJECTED_STATUSES:
-                set_aside_pending_issue(path, str(e))
+                store.reject(name, str(e))
                 continue
-            log(f"未送信の号の再送に失敗（残す）: {path.name}: {one_line(str(e), 200)}")
+            log(f"未送信の号の再送に失敗（残す）: {name}: {one_line(str(e), 200)}")
             return
-        path.unlink()
-        log(f"未送信の号を再送した: {path.name}")
+        store.drop(name)
+        log(f"未送信の号を再送した: {name}")
+
+
+# --- 状態の受け口（web/STATE_API.md、#16 のつなぎ目の C） ---
+
+
+class StateError(ApiError):
+    pass
+
+
+STATE_ATTEMPTS = 3
+STATE_RETRY_BASE_SEC = 5.0
+# 1回の POST /collects に入れる投稿の数と本文の大きさ。受け口は200件と1,000,000バイトを超えると断る。
+STATE_PUSH_MAX_ROWS = 200
+STATE_PUSH_MAX_BYTES = 900_000
+STATE_PUSH_MAX_RUNS = 50
+STATE_WRITE_BATCH = 200
+STATE_LOOKBACK_MAX_HOURS = 168
+STATE_INPUT_MAX_TWEETS = 3000
+STATE_REASON_MAX = 2000
+DEFAULT_STATE_SOURCE = "collect"
+DEFAULT_STALE_HOURS = 3
+STATE_TWEET_KEYS = (
+    "id", "author", "author_name", "text", "quoted_text", "lang", "created_at", "likes", "retweets", "views",
+    "urls", "fetched_at", "p_tech", "p_worth", "importance", "classified_at",
+)
+
+
+def parse_json(raw: str):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+def state_request(endpoint: str, token: str, method: str, path: str, body: dict | None = None) -> dict:
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "x-tl-digest", "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(endpoint.rstrip("/") + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as res:
+            status, raw = res.status, res.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        raise StateError(f"状態の受け口が HTTP {e.code}: {one_line(raw, 200)}", e.code, parse_json(raw)) from None
+    except OSError as e:
+        raise StateError(f"状態の受け口に接続できない: {getattr(e, 'reason', e)}", None) from None
+    result = parse_json(raw)
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise StateError(f"状態の受け口が HTTP {status} で ok を返さなかった: {one_line(raw, 200)}", status, result)
+    return result
+
+
+class StateApi:
+    def __init__(self, cfg: dict):
+        state = cfg["state"]
+        self.endpoint = state["endpoint"]
+        self.source = state.get("source") or DEFAULT_STATE_SOURCE
+        self.token = read_secret("state_token")
+
+    def call(self, method: str, path: str, body: dict | None = None) -> dict:
+        """一時的なエラーだけ、間隔を倍にしながら STATE_ATTEMPTS 回まで試す。"""
+        for i in range(STATE_ATTEMPTS):
+            try:
+                return state_request(self.endpoint, self.token, method, path, body)
+            except StateError as e:
+                if not e.transient or i == STATE_ATTEMPTS - 1:
+                    raise
+                delay = STATE_RETRY_BASE_SEC * 2**i
+                log(f"状態の受け口のリトライ {i + 1}/{STATE_ATTEMPTS - 1}（{delay:g} 秒後）: {one_line(str(e), 120)}")
+                time.sleep(delay)
+        raise AssertionError("unreachable")
+
+
+def parse_errors(text: str | None) -> list[dict]:
+    """runs.error（format_errors の形）を、受け口の errors の形に戻す。"""
+    if not text:
+        return []
+    stages = "|".join(re.escape(stage.value) for stage in Stage)
+    out = []
+    for part in re.split(f"; (?=(?:{stages}): )", text):
+        match = re.match(f"({stages}): (.*)", part, re.S)
+        stage, reason = (match.group(1), match.group(2)) if match else ("", part)
+        out.append({"stage": stage, "reason": reason[:STATE_REASON_MAX]})
+    return out
+
+
+def state_tweet(row) -> dict:
+    out = {key: row[key] for key in STATE_TWEET_KEYS}
+    out["urls"] = json.loads(row["urls"]) if row["urls"] else []
+    return out
+
+
+def state_collect(run, source: str) -> dict:
+    return {
+        "source": source, "local_run_id": run["id"], "started_at": run["started_at"],
+        "finished_at": run["finished_at"], "status": run["status"], "fetched": run["fetched"] or 0,
+        "inserted": run["inserted"] or 0, "classified": run["classified"] or 0, "errors": parse_errors(run["error"]),
+    }
+
+
+def ensure_push_columns(db: sqlite3.Connection) -> None:
+    """送り出した印の列を、受け口を使い始めた DB にだけ足す。[state] の無い DB は今の形のまま残す。"""
+    for table in ("tweets", "runs"):
+        if "pushed_at" not in {r[1] for r in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN pushed_at TEXT")
+    db.commit()
+
+
+def json_size(value) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
+def push_batches(tweets: list[dict], collect: dict) -> list[dict]:
+    """投稿を STATE_PUSH_MAX_ROWS 件と STATE_PUSH_MAX_BYTES バイトで束に分け、collect は最後の要求に付ける。"""
+    batches, current, used = [], [], 16
+    for tweet in tweets:
+        size = json_size(tweet) + 2
+        if current and (len(current) == STATE_PUSH_MAX_ROWS or used + size > STATE_PUSH_MAX_BYTES):
+            batches.append({"tweets": current})
+            current, used = [], 16
+        current.append(tweet)
+        used += size
+    if current and used + json_size(collect) + 16 <= STATE_PUSH_MAX_BYTES:
+        batches.append({"tweets": current, "collect": collect})
+    else:
+        if current:
+            batches.append({"tweets": current})
+        batches.append({"collect": collect})
+    return batches
+
+
+def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int) -> None:
+    """取得の回の終わりに、まだ受け口に送っていない投稿と取得の回の結果を送る（C1）。
+
+    送れなくても取得の回の終了コードは変えない。次の取得の回が送り直す。送る範囲は lookback_hours 以内に限る。
+    それより古い行は送信の回の候補にならず、[state] を足した直後に過去の行を全部送らないため。
+    """
+    try:
+        api = StateApi(cfg)
+        ensure_push_columns(db)
+        since = (datetime.now(timezone.utc) - timedelta(hours=cfg["summary"]["lookback_hours"])).isoformat(
+            timespec="seconds")
+        earlier = db.execute(
+            """SELECT * FROM runs WHERE status IN ('collected', 'collect_failed') AND pushed_at IS NULL
+               AND id < ? AND started_at >= ? ORDER BY id LIMIT ?""",
+            (run_id, since, STATE_PUSH_MAX_RUNS),
+        ).fetchall()
+        for run in earlier:
+            try:
+                api.call("POST", "/collects", {"collect": state_collect(run, api.source)})
+            except StateError as e:
+                if e.status not in (400, 413):
+                    raise
+                log(f"受け口が取得の回 {run['id']} を受け取らなかった。送り直さない: {one_line(str(e), 200)} "
+                    f"{json.dumps((e.data or {}).get('problems'), ensure_ascii=False)[:500]}")
+            db.execute("UPDATE runs SET pushed_at = ? WHERE id = ?", (now_iso(), run["id"]))
+            db.commit()
+        rows = db.execute(
+            """SELECT * FROM tweets WHERE pushed_at IS NULL AND digest_run IS NULL AND fetched_at >= ?
+               ORDER BY fetched_at, id""",
+            (since,),
+        ).fetchall()
+        current = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        inserted = 0
+        for batch in push_batches([state_tweet(r) for r in rows], state_collect(current, api.source)):
+            result = api.call("POST", "/collects", batch)
+            pushed_at = now_iso()
+            db.executemany("UPDATE tweets SET pushed_at = ? WHERE id = ?",
+                           [(pushed_at, t["id"]) for t in batch.get("tweets", [])])
+            if "collect" in batch:
+                db.execute("UPDATE runs SET pushed_at = ? WHERE id = ?", (pushed_at, run_id))
+            db.commit()
+            inserted += result.get("tweets_inserted", 0)
+        log(f"受け口に送った: 投稿 {len(rows)}件（新しく入ったのは {inserted}件）、取得の回 {len(earlier) + 1}件")
+    except Exception as e:
+        traceback.print_exc()
+        log(f"受け口に送れなかった。次の取得の回が送り直す: {one_line(str(e), 200)}")
+
+
+def write_baseline(cfg: dict) -> None:
+    """切り替えのとき、手元の最後の送信の回を受け口の基準の送信の回にする（C3 の baseline）。
+
+    受け口にたまった未送信の行は全部その回で送った扱いになり、手元が送った分を受け口の側が送り直さない。
+    """
+    db = open_db()
+    row = db.execute(
+        "SELECT started_at FROM runs WHERE status IN ('posted', 'skipped') ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        sys.exit("手元の runs に送信の回が無いので、基準の送信の回を書けない")
+    result = StateApi(cfg).call("POST", "/sends", {"baseline": True, "started_at": row["started_at"]})
+    log(f"受け口に基準の送信の回を書いた: send_id={result['send_id']}（手元の {row['started_at']} に始まった回）")
+
+
+def rollback_from_state(cfg: dict) -> None:
+    """受け口を使う送信の回から、手元の送信の回へ戻す（#16 の論点9）。送信の回の Hook を止めた後に1回動かす。
+
+    lookback_hours 以内に受け口へ送った行のうち、受け口でもう未送信でない行は、受け口の側が送った行である。
+    その行に送った印を付け、受け口の判定の値と未送信の控えを手元に写し、集計の境目にする skipped の回を足す。
+    """
+    db = open_db()
+    ensure_push_columns(db)
+    api = StateApi(cfg)
+    lookback = min(max(int(cfg["summary"]["lookback_hours"]), 1), STATE_LOOKBACK_MAX_HOURS)
+    data = api.call("GET", f"/send-input?lookback_hours={lookback}")
+    unsent = {t["id"]: t for t in data.get("tweets", [])}
+    since = (datetime.now(timezone.utc) - timedelta(hours=lookback)).isoformat(timespec="seconds")
+    stamp = now_iso()
+    run_id = db.execute(
+        "INSERT INTO runs (started_at, finished_at, status, error) VALUES (?, ?, 'skipped', ?)",
+        (stamp, stamp, "受け口からの戻し"),
+    ).lastrowid
+    sent = [r["id"] for r in db.execute(
+        "SELECT id FROM tweets WHERE pushed_at IS NOT NULL AND digest_run IS NULL AND fetched_at >= ?", (since,)
+    ) if r["id"] not in unsent]
+    db.executemany("UPDATE tweets SET digest_run = ? WHERE id = ?", [(run_id, tid) for tid in sent])
+    copied = db.executemany(
+        """UPDATE tweets SET p_tech = ?, p_worth = ?, importance = ?, classified_at = ?
+           WHERE id = ? AND classified_at IS NULL""",
+        [(t["p_tech"], t["p_worth"], t["importance"], t["classified_at"], t["id"])
+         for t in unsent.values() if t.get("classified_at")],
+    ).rowcount
+    db.commit()
+    for item in data.get("pending", []):
+        if item["kind"] == "mail":
+            PENDING_DIR.mkdir(parents=True, exist_ok=True)
+            write_pending_email(PENDING_DIR / f"{item['key']}.json", item["body"])
+        else:
+            PENDING_WEB_DIR.mkdir(parents=True, exist_ok=True)
+            (PENDING_WEB_DIR / f"{item['key']}.json").write_text(json.dumps(item["body"], ensure_ascii=False))
+        api.call("DELETE", f"/pending/{item['kind']}/{item['key']}")
+    log(f"受け口から戻した: 受け口の側が送った {len(sent)}件に印を付け、判定の値を {copied}件写し、"
+        f"未送信の控えを {len(data.get('pending', []))}件 data/ に移した（境目の回 {run_id}）")
+
+
+def show_time(value: str) -> str:
+    return f"{datetime.fromisoformat(value).astimezone(TZ):%m/%d %H:%M}"
+
+
+class RemoteState:
+    """--state remote の送信の回。受け口から読んだ行を一時の sqlite に入れ、いまの選び出しと送信のコードを通す。
+
+    送った扱い（C4）は Discord に送る直前に受け口へ書く。Discord が受け取った後は、受け口の行を未送信に戻さない。
+    """
+
+    def __init__(self, cfg: dict, dry_run: bool):
+        self.cfg = cfg
+        self.dry_run = dry_run
+        self.api = StateApi(cfg)
+        self.send_id: int | None = None
+        self.posted = False
+        self.notices: list[str] = []
+        self.input: dict = {}
+
+    def begin(self) -> bool:
+        """送信の回を受け口に作り（C3）、入力を読む（C2）。重ねて起きた回なら False を返す。"""
+        if not self.dry_run:
+            try:
+                result = self.api.call("POST", "/sends", {"started_at": now_iso()})
+            except StateError as e:
+                if e.status == 409 and isinstance(e.data, dict) and e.data.get("error") == "recent_send":
+                    send = e.data.get("send") or {}
+                    log(f"6時間以内に始まった送信の回がある（id {send.get('id')}、{send.get('status')}、"
+                        f"{send.get('started_at')} に開始）ので、この回は何もせずに終える")
+                    return False
+                raise
+            self.send_id = result["send_id"]
+            for send in result.get("abandoned", []):
+                log(f"受け口が前の送信の回を打ち切った: id {send['id']}（{send['started_at']} に開始）")
+                self.notices.append(tr("abandoned", time=show_time(send["started_at"])))
+        lookback = min(max(int(self.cfg["summary"]["lookback_hours"]), 1), STATE_LOOKBACK_MAX_HOURS)
+        self.input = self.api.call("GET", f"/send-input?lookback_hours={lookback}")
+        return True
+
+    def load(self, db: sqlite3.Connection) -> None:
+        tweets = self.input.get("tweets", [])
+        collects = self.input.get("collects", [])
+        db.executemany(
+            f"""INSERT OR IGNORE INTO tweets ({", ".join(STATE_TWEET_KEYS)})
+                VALUES ({", ".join(":" + k for k in STATE_TWEET_KEYS)})""",
+            [{**t, "urls": json.dumps(t.get("urls") or [], ensure_ascii=False)} for t in tweets],
+        )
+        for c in collects:
+            error = format_errors([(e.get("stage", ""), e.get("reason", "")) for e in c.get("errors", [])])
+            db.execute(
+                """INSERT INTO runs (started_at, finished_at, status, fetched, inserted, classified, error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (c["started_at"], c["finished_at"], c["status"], c["fetched"], c["inserted"], c["classified"],
+                 error or None),
+            )
+        db.commit()
+        log(f"受け口から読んだ: 投稿 {len(tweets)}件、取得の回 {len(collects)}件、"
+            f"未送信の控え {len(self.input.get('pending', []))}件")
+        if len(tweets) >= STATE_INPUT_MAX_TWEETS:
+            log(f"受け口が返す投稿の上限（{STATE_INPUT_MAX_TWEETS}件）に届いた。これより古い行は今回の候補にならない")
+
+    def collect_errors(self) -> list[tuple[str, str]]:
+        """取得の回の結果から、Discord のヘッダに出す取得の失敗を作る（#16 の論点11）。"""
+        errors: list[tuple[str, str]] = []
+        collects = self.input.get("collects", [])
+        if collects and collects[-1]["status"] == "collect_failed":
+            for e in collects[-1].get("errors") or [{"stage": Stage.FETCH, "reason": ""}]:
+                try:
+                    stage = Stage(e.get("stage"))
+                except ValueError:
+                    stage = e.get("stage") or Stage.FETCH
+                errors.append((stage, e.get("reason", "")))
+        last = self.input.get("last_collected_at")
+        stale_hours = self.cfg["state"].get("stale_hours", DEFAULT_STALE_HOURS)
+        if last is None:
+            errors.append((Stage.FETCH, tr("no_fetch")))
+        elif datetime.fromisoformat(last) < datetime.now(timezone.utc) - timedelta(hours=stale_hours):
+            errors.append((Stage.FETCH, tr("last_fetch", time=show_time(last))))
+        return errors
+
+    def classify(self, db: sqlite3.Connection, clef_cfg: dict) -> tuple[int, int]:
+        """判定前の行を REST で判定し、判定の値を選び出しの前に受け口へ書き戻す（C6）。"""
+        before = [r["id"] for r in db.execute("SELECT id FROM tweets WHERE classified_at IS NULL")]
+        if not before:
+            return 0, 0
+        try:
+            return classify(db, clef_cfg, rest_clef_runner(clef_cfg, read_secret("cf_ai_token")))
+        finally:
+            if not self.dry_run:
+                self.write_back(db, before)
+
+    def write_back(self, db: sqlite3.Connection, ids: list[str]) -> None:
+        wanted = set(ids)
+        rows = [
+            {k: r[k] for k in ("id", "p_tech", "p_worth", "importance", "classified_at")}
+            for r in db.execute("SELECT * FROM tweets WHERE classified_at IS NOT NULL")
+            if r["id"] in wanted
+        ]
+        try:
+            updated = 0
+            for i in range(0, len(rows), STATE_WRITE_BATCH):
+                updated += self.api.call("PATCH", "/tweets", {"classified": rows[i:i + STATE_WRITE_BATCH]})["updated"]
+            log(f"判定の値を受け口に書き戻した: {updated}件")
+        except Exception as e:
+            traceback.print_exc()
+            log(f"判定の値を受け口に書き戻せなかった。次の送信の回が判定し直す: {one_line(str(e), 200)}")
+
+    def compare_clef(self, clef_cfg: dict) -> None:
+        """--dry-run で、受け口の判定済みの3件を REST で判定し直し、値と時間を比べる（#16 の段1）。"""
+        rows = [t for t in self.input.get("tweets", []) if t.get("classified_at")][:3]
+        if not rows:
+            log("Clef の比べ: 受け口に判定済みの行が無い")
+            return
+        try:
+            runner = rest_clef_runner(clef_cfg, read_secret("cf_ai_token"))
+        except Exception as e:
+            log(f"Clef の比べ: 始められなかった: {one_line(str(e), 200)}")
+            return
+        for t in rows:
+            started = time.monotonic()
+            try:
+                answers = runner(clef_cfg, {**t, "urls": json.dumps(t.get("urls") or [])})
+            except Exception as e:
+                log(f"Clef の比べ: {t['id']} は失敗した: {one_line(str(e), 200)}")
+                continue
+            new = (answers.get("is_tech", {}).get("noul"), answers.get("worth", {}).get("noul"),
+                   answers.get("importance", {}).get("score"))
+            log(f"Clef の比べ（受け口の値 → REST の値）: {t['id']} p_tech {t['p_tech']}→{new[0]} "
+                f"p_worth {t['p_worth']}→{new[1]} importance {t['importance']}→{new[2]}"
+                f"（{time.monotonic() - started:.1f} 秒）")
+
+    def consume(self, passed: list) -> None:
+        if self.send_id is None:
+            return
+        ids = [r["id"] for r in passed]
+        for i in range(0, len(ids), STATE_WRITE_BATCH):
+            self.api.call("PATCH", f"/sends/{self.send_id}", {"consume": ids[i:i + STATE_WRITE_BATCH]})
+
+    def finish(self, status: str, stats: dict, error: str | None, message_ids: list[str] | None,
+               stats_line: str | None) -> None:
+        """送信の回の結果を受け口に書く（C4）。書けなくても回は止めない。60分後に受け口が打ち切る。"""
+        if self.send_id is None or status == "dry_run":
+            return
+        if self.posted and status == "failed":
+            status = "posted"
+        body = {"status": status, "finished_at": now_iso(), "passed": stats["passed"], "trends": stats["trends"],
+                "discord_message_ids": message_ids or [], "stats": stats_line, "error": error}
+        try:
+            self.api.call("PATCH", f"/sends/{self.send_id}", body)
+        except Exception as e:
+            traceback.print_exc()
+            log(f"受け口に送信の回の結果を書けなかった（{status}）: {one_line(str(e), 200)}")
+
+    def pending(self, kind: str) -> list[tuple[str, dict]]:
+        return [(p["key"], p["body"]) for p in self.input.get("pending", []) if p["kind"] == kind]
+
+    def put_pending(self, kind: str, key: str, body: dict, rejected: str | None = None) -> None:
+        self.api.call("PUT", f"/pending/{kind}/{key}", {"body": body, "rejected": rejected})
+
+    def delete_pending(self, kind: str, key: str) -> None:
+        self.api.call("DELETE", f"/pending/{kind}/{key}")
+
+    def save_pending_email(self, mail_cfg: dict, email: tuple[str, str, str], recipients: list[str]) -> str:
+        key = f"{datetime.now(JST):%Y%m%d-%H%M%S}"
+        self.put_pending("mail", key, {"subject": email[0], "body_text": email[1], "body_html": email[2],
+                                       "mail_cfg": mail_cfg, "to": recipients})
+        return key
+
+    def save_pending_issue(self, issue: dict) -> str:
+        self.put_pending("web", issue["id"], issue)
+        return issue["id"]
+
+
+class StateMailPending:
+    def __init__(self, remote: RemoteState):
+        self.remote = remote
+
+    def entries(self):
+        for key, body in self.remote.pending("mail"):
+            yield key, (lambda body=body: body)
+
+    def save(self, name: str, pending: dict) -> None:
+        self.remote.put_pending("mail", name, pending)
+
+    def drop(self, name: str) -> None:
+        self.remote.delete_pending("mail", name)
+
+
+class StateWebPending:
+    def __init__(self, remote: RemoteState):
+        self.remote = remote
+        self.bodies = dict(remote.pending("web"))
+
+    def entries(self):
+        for key, body in self.bodies.items():
+            yield key, (lambda body=body: body)
+
+    def reject(self, name: str, reason: str) -> None:
+        self.remote.put_pending("web", name, self.bodies[name], rejected=reason)
+        log(f"Web版が受け付けない号を退避した（再送しない）: {name}: {one_line(reason, 200)}")
+
+    def drop(self, name: str) -> None:
+        self.remote.delete_pending("web", name)
+
+
+def open_memory_db() -> sqlite3.Connection:
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return db
 
 
 # --- main ---
 
 
 def fetch_and_classify(
-    db: sqlite3.Connection, cfg: dict, args: argparse.Namespace, stats: dict
+    db: sqlite3.Connection, cfg: dict, args: argparse.Namespace, stats: dict, remote: "RemoteState | None" = None
 ) -> list[tuple[Stage, str]]:
     """TL を取得して Clef で判定する。失敗した段を（段の名前, 理由）の一覧で返す。
 
     取得に失敗しても判定は行う。前の回に判定できなかった投稿が残っていることがあるため。
+    受け口を使う送信の回（remote）は取得をせず、受け口から読んだ判定前の行だけを判定する。
     """
     errors = []
-    if not args.no_fetch:
+    if not args.no_fetch and remote is None:
         try:
             pages = args.pages or cfg["fetch"]["pages"]
             rows = asyncio.run(fetch_timeline_within(cfg["fetch"], pages, FETCH_TIMEOUT_SEC))
@@ -1043,8 +1612,10 @@ def fetch_and_classify(
         except Exception as e:
             traceback.print_exc()
             errors.append((Stage.FETCH, str(e) or type(e).__name__))
+    if args.no_classify:
+        return errors
     try:
-        stats["classified"], _ = classify(db, cfg["clef"])
+        stats["classified"], _ = remote.classify(db, cfg["clef"]) if remote else classify(db, cfg["clef"])
         log(f"Clef判定: {stats['classified']}件")
     except Exception as e:
         traceback.print_exc()
@@ -1062,6 +1633,10 @@ def describe_errors(errors: list[tuple[Stage, str]]) -> str:
     return " / ".join(tr("stage_failed", stage=stage_label(stage), reason=one_line(reason, 200)) for stage, reason in errors)
 
 
+def warning_line(errors: list[tuple[Stage, str]], notices: list[str]) -> str:
+    return " / ".join(([describe_errors(errors)] if errors else []) + notices)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--collect", action="store_true",
@@ -1073,12 +1648,30 @@ def main() -> None:
     parser.add_argument("--email-preview", type=Path, help="--dry-run のとき、メールの HTML をこのパスに書き出す")
     parser.add_argument("--issue-preview", type=Path,
                         help="--dry-run で [web] が有効なとき、Web版に送る号の JSON をこのパスに書き出す")
+    parser.add_argument("--no-classify", action="store_true",
+                        help="--collect で判定をしない。判定は受け口を使う送信の回（--state remote）が行う")
+    parser.add_argument("--state", choices=("local", "remote"), default="local",
+                        help="remote: 取得をせず、[state] の受け口から行を読んで判定、要約、送信をする")
+    parser.add_argument("--state-baseline", action="store_true",
+                        help="切り替えのとき、手元の最後の送信の回を受け口の基準の送信の回として書く")
+    parser.add_argument("--state-rollback", action="store_true",
+                        help="戻すとき、受け口の側が送った行に手元で印を付け、判定の値と未送信の控えを手元に写す")
     args = parser.parse_args()
     if args.collect and (args.dry_run or args.no_summary or args.email_preview or args.issue_preview):
         parser.error("--collect は --dry-run、--no-summary、--email-preview、--issue-preview と一緒に使えない")
+    if args.no_classify and not args.collect:
+        parser.error("--no-classify は --collect と一緒に使う")
+    if args.state == "remote" and (args.collect or args.no_summary):
+        parser.error("--state remote は --collect、--no-summary と一緒に使えない")
+    one_shot = args.state_baseline or args.state_rollback
+    if one_shot and (args.collect or args.dry_run or args.no_summary or args.state == "remote"
+                     or (args.state_baseline and args.state_rollback)):
+        parser.error("--state-baseline と --state-rollback はほかの回の引数と一緒に使えない")
 
     cfg = load_config()
     apply_settings(cfg)
+    if (args.state == "remote" or one_shot) and "state" not in cfg:
+        sys.exit("config.toml に [state] が無い。--state remote、--state-baseline、--state-rollback は状態の受け口を使う")
 
     def warn(text: str) -> None:
         """Discord に1行の警告を送る。--dry-run では送らない。警告を送れなくても処理は止めない。"""
@@ -1102,28 +1695,58 @@ def main() -> None:
         warn(tr("lock_timeout", sec=SEND_LOCK_WAIT_SEC))
         sys.exit(1)
     with lock:
+        if args.state_baseline:
+            write_baseline(cfg)
+            return
+        if args.state_rollback:
+            rollback_from_state(cfg)
+            return
         kind = "取得だけの回" if args.collect else "判定までの回" if args.no_summary else "送信の回"
+        if args.state == "remote":
+            kind += "（受け口）"
         log(f"{kind}を始める" + ("（--dry-run）" if args.dry_run else ""))
         run(args, cfg, warn)
 
 
+def begin_remote(args: argparse.Namespace, cfg: dict, warn) -> "RemoteState | None":
+    """受け口に送信の回を作って入力を読む。重ねて起きた回なら None を返す。受け口に届かなければ失敗で終える。"""
+    remote = None
+    try:
+        remote = RemoteState(cfg, args.dry_run)
+        return remote if remote.begin() else None
+    except Exception as e:
+        traceback.print_exc()
+        errors = [(Stage.STATE, str(e) or type(e).__name__)]
+        if remote:
+            remote.finish("failed", {"passed": 0, "trends": 0}, format_errors(errors), None, None)
+        warn(describe_errors(errors))
+        sys.exit(1)
+
+
 def run(args: argparse.Namespace, cfg: dict, warn) -> None:
-    db = open_db()
+    remote = begin_remote(args, cfg, warn) if args.state == "remote" else None
+    if args.state == "remote" and remote is None:
+        return
+    db = open_memory_db() if remote else open_db()
+    notices = remote.notices if remote else []
+    if remote:
+        remote.load(db)
     # 未送信メールと未送信の号の再送は送信の回だけが行う。取得だけの回は何も送らない。
     if not args.collect and not args.dry_run and cfg.get("mail", {}).get("enabled"):
         try:
-            resend_pending_emails(cfg["mail"])
+            resend_pending_emails(cfg["mail"], StateMailPending(remote) if remote else None)
         except Exception:
             traceback.print_exc()
     web_cfg = cfg.get("web", {})
     if not args.collect and not args.dry_run and web_cfg.get("enabled"):
         try:
-            resend_pending_issues(web_cfg)
+            resend_pending_issues(web_cfg, StateWebPending(remote) if remote else None)
         except Exception:
             traceback.print_exc()
     run_id = db.execute("INSERT INTO runs (started_at, status) VALUES (?, 'running')", (now_iso(),)).lastrowid
     db.commit()
     stats = {"fetched": 0, "inserted": 0, "classified": 0, "passed": 0, "trends": 0}
+    stats_line: str | None = None
 
     def finish(status: str, error: str | None = None, message_ids: list[str] | None = None) -> None:
         db.execute(
@@ -1133,6 +1756,8 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
              stats["trends"], json.dumps(message_ids) if message_ids else None, error, run_id),
         )
         db.commit()
+        if remote:
+            remote.finish(status, stats, error, message_ids, stats_line)
 
     def fail(errors: list[tuple[Stage, str]]) -> None:
         """この回を失敗として記録し、終了コード 1 で終わる。
@@ -1145,15 +1770,19 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
             log(f"取得だけの回が失敗した（{streak}回連続）: {one_line(format_errors(errors), 300)}")
             if streak == COLLECT_FAIL_WARN_AT:
                 warn(tr("collect_streak", streak=streak, errors=describe_errors(errors)))
+            if "state" in cfg:
+                push_to_state(db, cfg, run_id)
         else:
             finish("failed", error=format_errors(errors))
-            warn(describe_errors(errors))
+            warn(warning_line(errors, notices))
         sys.exit(1)
 
-    errors: list[tuple[Stage, str]] = []
+    errors: list[tuple[Stage, str]] = remote.collect_errors() if remote else []
     stage = Stage.FETCH_AND_CLASSIFY
     try:
-        errors += fetch_and_classify(db, cfg, args, stats)
+        errors += fetch_and_classify(db, cfg, args, stats, remote)
+        if remote and args.dry_run:
+            remote.compare_clef(cfg["clef"])
 
         stage = Stage.SELECT
         passed = select_passed(db, cfg["clef"], cfg["summary"])
@@ -1164,6 +1793,8 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
                 fail(errors)
             finish("collected")
             log("取得だけの回を終えた（要約と送信はしない）")
+            if "state" in cfg:
+                push_to_state(db, cfg, run_id)
             return
         if args.no_summary:
             if errors:
@@ -1179,6 +1810,8 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
                 fail(errors)
             log("候補がないので送らない")
             finish("dry_run" if args.dry_run else "skipped")
+            if notices:
+                warn(warning_line([], notices))
             return
 
         stage = Stage.SUMMARIZE
@@ -1190,11 +1823,13 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
             if args.dry_run:
                 finish("dry_run", error=format_errors(errors) or None)
                 return
+            if remote:
+                remote.consume(passed)
             consume(db, run_id, passed)
             finish("skipped", error=format_errors(errors) or None)
-            if errors:
+            if errors or notices:
                 # ダイジェストを送らない回なので、取得や判定の失敗は1行の警告で知らせる。
-                warn(describe_errors(errors))
+                warn(warning_line(errors, notices))
             return
 
         stage = Stage.DISCORD
@@ -1209,6 +1844,8 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         # 取得や判定の失敗は Discord のヘッダにだけ書く。メールには入れない。
         for failed_stage, reason in errors:
             header += "\n" + tr("header_warning", stage=stage_label(failed_stage), reason=one_line(reason, 200))
+        for notice in notices:
+            header += "\n" + notice
         row_map = {r["id"]: r for r in candidates}
         messages = build_messages(header, trends, row_map)
         mail_cfg = cfg.get("mail", {})
@@ -1227,7 +1864,11 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
             finish("dry_run", error=format_errors(errors) or None)
             return
         webhook = read_secret("discord_webhook")
+        if remote:
+            remote.consume(passed)
         message_ids = post_messages(webhook, messages)
+        if remote:
+            remote.posted = True
         consume(db, run_id, passed)
         finish("posted", error=format_errors(errors) or None, message_ids=message_ids)
         log(f"Discord送信: message_id={','.join(message_ids)}")
@@ -1237,12 +1878,16 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
             stage = Stage.MAIL
             failures = send_email_to_each(mail_cfg, email)
             if failures:
-                saved = save_pending_email(mail_cfg, email, [to for to, _ in failures])
-                log(f"メールを保存した（次回再送）: {saved.name}")
+                recipients = [to for to, _ in failures]
+                if remote:
+                    saved_name = remote.save_pending_email(mail_cfg, email, recipients)
+                else:
+                    saved_name = save_pending_email(mail_cfg, email, recipients).name
+                log(f"メールを保存した（次回再送）: {saved_name}")
                 reason = "; ".join(dict.fromkeys(str(e) for _, e in failures))
                 errors.append((stage, reason))
                 finish("posted", error=format_errors(errors), message_ids=message_ids)
-                warn(tr("mail_failed", reason=one_line(reason, 300), name=saved.name))
+                warn(tr("mail_failed", reason=one_line(reason, 300), name=saved_name))
         if issue:
             stage = Stage.WEB
             try:
@@ -1253,9 +1898,9 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
                 errors.append((stage, reason))
                 finish("posted", error=format_errors(errors), message_ids=message_ids)
                 try:
-                    saved_name = save_pending_issue(issue).name
+                    saved_name = remote.save_pending_issue(issue) if remote else save_pending_issue(issue).name
                     log(f"号を保存した（次回再送）: {saved_name}")
-                except OSError as save_error:
+                except (OSError, StateError) as save_error:
                     traceback.print_exc()
                     saved_name = f"{issue['id']}.json: {save_error}"
                 warn(tr("web_failed", reason=one_line(reason, 300), name=saved_name))
