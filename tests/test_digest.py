@@ -360,7 +360,9 @@ def test_collect_does_not_resend_pending_mail(env):
     assert env.mails[0] == ("s", "t", "h") and not pending.exists(), "送信の回が再送する"
 
 
-@pytest.mark.parametrize("flags", [("--collect", "--dry-run"), ("--collect", "--no-summary")])
+@pytest.mark.parametrize("flags", [
+    ("--collect", "--dry-run"), ("--collect", "--no-summary"), ("--collect", "--issue-preview", "issue.json"),
+])
 def test_collect_rejects_flags_of_the_send_run(env, flags):
     assert env.run(*flags) == 2
     assert not digest.DB_PATH.exists()

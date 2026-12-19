@@ -37,18 +37,21 @@ WEBHOOK_SERVICE = "x-tl-digest.discord-webhook"
 # メール送信 API（Google Apps Script の Web アプリ）の URL と token。リポジトリは公開なので値は Keychain か環境変数にだけ置く。
 MAIL_URL_SERVICE = "claudecode-mail-proxy.url"
 MAIL_TOKEN_SERVICE = "claudecode-mail-proxy.token"
+WEB_TOKEN_SERVICE = "x-tl-digest.news-token"
 
 DEFAULT_KEYCHAIN_SERVICES = {
     "x_cookies": COOKIE_SERVICE,
     "discord_webhook": WEBHOOK_SERVICE,
     "mail_url": MAIL_URL_SERVICE,
     "mail_token": MAIL_TOKEN_SERVICE,
+    "web_token": WEB_TOKEN_SERVICE,
 }
 SECRET_ENV = {
     "x_cookies": "X_TL_DIGEST_X_COOKIES",
     "discord_webhook": "X_TL_DIGEST_DISCORD_WEBHOOK",
     "mail_url": "X_TL_DIGEST_MAIL_URL",
     "mail_token": "X_TL_DIGEST_MAIL_TOKEN",
+    "web_token": "X_TL_DIGEST_WEB_TOKEN",
 }
 
 LANGUAGE = "ja"
@@ -67,6 +70,7 @@ class Stage(StrEnum):
     SUMMARIZE = "claude -p 要約"
     DISCORD = "Discord送信"
     MAIL = "メール送信"
+    WEB = "Web版送信"
 
 
 TEXT = {
@@ -88,6 +92,7 @@ TEXT = {
         "lock_timeout": "別の実行が {sec} 秒待っても終わらないので、この回は何もせずに終えた",
         "collect_streak": "取得だけの回が{streak}回続けて失敗した。次に成功するまで、この警告は出さない。{errors}",
         "mail_failed": "メール送信失敗: {reason}。pending に保存（{name}）",
+        "web_failed": "Web版への送信失敗: {reason}。pending に保存（{name}）",
     },
     "en": {
         "title": "Tech trends on your X timeline",
@@ -107,6 +112,7 @@ TEXT = {
         "lock_timeout": "Another run did not finish within {sec} seconds, so this run did nothing",
         "collect_streak": "Collect runs failed {streak} times in a row. This warning will not repeat until one succeeds. {errors}",
         "mail_failed": "Sending the email failed: {reason}. Saved to pending ({name})",
+        "web_failed": "Posting to the web archive failed: {reason}. Saved to pending ({name})",
     },
 }
 
@@ -119,6 +125,7 @@ STAGE_LABELS = {
         Stage.SUMMARIZE: "The claude -p summary",
         Stage.DISCORD: "Posting to Discord",
         Stage.MAIL: "Sending the email",
+        Stage.WEB: "Posting to the web archive",
     },
 }
 
@@ -327,6 +334,9 @@ def apply_settings(cfg: dict) -> None:
     unknown = set(services) - set(DEFAULT_KEYCHAIN_SERVICES)
     if unknown:
         sys.exit(f"config.toml の [keychain] に知らないキーがある: {', '.join(sorted(unknown))}")
+    web = cfg.get("web", {})
+    if web.get("enabled") and not web.get("endpoint"):
+        sys.exit("config.toml の [web] が enabled = true なのに endpoint が空")
     LANGUAGE, TZ = language, tz
     KEYCHAIN_ACCOUNT = cfg.get("keychain_account") or os.environ.get("USER", "")
     KEYCHAIN_SERVICES = DEFAULT_KEYCHAIN_SERVICES | services
@@ -707,11 +717,17 @@ def post_messages(webhook: str, payloads: list[dict]) -> list[str]:
 # --- メール ---
 
 
-def build_email(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: str) -> tuple[str, str, str]:
+def build_subject(trends: list[dict], now: datetime) -> str:
+    return tr("subject", title=TEXT[LANGUAGE]["title"], time=f"{now:%m/%d %H:%M}", trends=len(trends))
+
+
+def build_email(
+    trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: str, now: datetime | None = None
+) -> tuple[str, str, str]:
     """件名・プレーンテキスト・HTML を返す。メールクライアントで崩れないよう、HTML はインラインCSSだけで書く。"""
-    now = datetime.now(TZ)
+    now = now or datetime.now(TZ)
     text = TEXT[LANGUAGE]
-    subject = tr("subject", title=text["title"], time=f"{now:%m/%d %H:%M}", trends=len(trends))
+    subject = build_subject(trends, now)
     esc = html.escape
     text_parts = [f"{subject}\n{stats_line}\n"]
     blocks = []
@@ -830,6 +846,135 @@ def resend_pending_emails(mail_cfg: dict) -> None:
             return
 
 
+# --- Web 版 ---
+
+
+def build_issue(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: str, now: datetime) -> dict:
+    """Web 版の受け取り API に送る号。
+
+    id は timezone の設定にかかわらず JST で作る。メールから取り出した過去の号と同じ id にそろえるため。
+    """
+    sent_at = now.replace(second=0, microsecond=0)
+    topics = []
+    for trend in trends:
+        posts = [
+            {"author": rows[tid]["author"], "url": f"https://x.com/{rows[tid]['author']}/status/{tid}",
+             "text": one_line(rows[tid]["text"], 280)}
+            for tid in trend["tweet_ids"]
+        ]
+        topics.append({"title": trend["title"], "url": posts[0]["url"], "summary": trend["summary"],
+                       "take": trend["take"], "posts": posts, "sources": trend["source_urls"]})
+    return {
+        "id": f"{sent_at.astimezone(JST):%Y-%m-%d-%H%M}",
+        "sent_at": sent_at.isoformat(),
+        "subject": build_subject(trends, now),
+        "title": TEXT[LANGUAGE]["title"],
+        "stats": stats_line,
+        "language": LANGUAGE,
+        "source": "digest",
+        "topics": topics,
+    }
+
+
+class WebError(RuntimeError):
+    def __init__(self, message: str, status: int | None):
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def transient(self) -> bool:
+        return self.status is None or self.status >= 500 or self.status in (408, 429)
+
+
+def post_issue(endpoint: str, token: str, issue: dict) -> int:
+    # Cloudflare は Python-urllib の既定の User-Agent を 403 で返すことがある。
+    req = urllib.request.Request(
+        endpoint, data=json.dumps(issue, ensure_ascii=False).encode(), method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "User-Agent": "x-tl-digest"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            status = res.status
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        raise WebError(f"Web版の API が HTTP {e.code}: {one_line(body, 200)}", e.code) from None
+    except OSError as e:
+        raise WebError(f"Web版の API に接続できない: {getattr(e, 'reason', e)}", None) from None
+    if status not in (200, 201):
+        raise WebError(f"Web版の API が HTTP {status} を返した", status)
+    return status
+
+
+WEB_ATTEMPTS = 3
+# 受け取り API は形の誤りに 400、1MB を超える本文に 413 を返す。同じ号を送り直しても通らない。
+REJECTED_STATUSES = (400, 413)
+WEB_RETRY_BASE_SEC = 5.0
+
+
+def send_issue(endpoint: str, token: str, issue: dict) -> int:
+    """一時的なエラーだけ、間隔を倍にしながら WEB_ATTEMPTS 回まで試す。"""
+    for i in range(WEB_ATTEMPTS - 1):
+        try:
+            return post_issue(endpoint, token, issue)
+        except WebError as e:
+            if not e.transient:
+                raise
+            delay = WEB_RETRY_BASE_SEC * 2**i
+            log(f"Web版のリトライ {i + 1}/{WEB_ATTEMPTS - 1}（{delay:g} 秒後）: {one_line(str(e), 120)}")
+            time.sleep(delay)
+    return post_issue(endpoint, token, issue)
+
+
+def publish_issue(web_cfg: dict, issue: dict) -> None:
+    status = send_issue(web_cfg["endpoint"], read_secret("web_token"), issue)
+    log(f"Web版に載せた: {issue['id']}（HTTP {status}）")
+
+
+PENDING_WEB_DIR = ROOT / "data" / "pending_web"
+
+
+def save_pending_issue(issue: dict) -> Path:
+    """載せられなかった号を保存する。名前は id なので、古い順に並び、同じ号は上書きになる。"""
+    PENDING_WEB_DIR.mkdir(parents=True, exist_ok=True)
+    path = PENDING_WEB_DIR / f"{issue['id']}.json"
+    path.write_text(json.dumps(issue, ensure_ascii=False))
+    return path
+
+
+def set_aside_pending_issue(path: Path, reason: str) -> None:
+    """再送しても通らない号を、glob("*.json") に掛からない名前に移す。後ろの号の再送を止めないため。"""
+    rejected = path.with_name(path.name + ".rejected")
+    path.replace(rejected)
+    log(f"Web版が受け付けない号を退避した（再送しない）: {rejected.name}: {one_line(reason, 200)}")
+
+
+def resend_pending_issues(web_cfg: dict) -> None:
+    """未送信の号を古い順に再送し、成功したら消す。
+
+    号の中身のせいで通らないもの（400、413、読めないファイル）は退避して次へ進み、それ以外の失敗で止めて残す。
+    """
+    paths = sorted(PENDING_WEB_DIR.glob("*.json")) if PENDING_WEB_DIR.exists() else []
+    if not paths:
+        return
+    token = read_secret("web_token")
+    for path in paths:
+        try:
+            issue = json.loads(path.read_text())
+        except ValueError as e:
+            set_aside_pending_issue(path, str(e))
+            continue
+        try:
+            send_issue(web_cfg["endpoint"], token, issue)
+        except WebError as e:
+            if e.status in REJECTED_STATUSES:
+                set_aside_pending_issue(path, str(e))
+                continue
+            log(f"未送信の号の再送に失敗（残す）: {path.name}: {one_line(str(e), 200)}")
+            return
+        path.unlink()
+        log(f"未送信の号を再送した: {path.name}")
+
+
 # --- main ---
 
 
@@ -879,9 +1024,11 @@ def main() -> None:
     parser.add_argument("--no-summary", action="store_true", help="判定までで止める（しきい値の調整用）")
     parser.add_argument("--pages", type=int, help="config.toml の fetch.pages を上書きする")
     parser.add_argument("--email-preview", type=Path, help="--dry-run のとき、メールの HTML をこのパスに書き出す")
+    parser.add_argument("--issue-preview", type=Path,
+                        help="--dry-run で [web] が有効なとき、Web版に送る号の JSON をこのパスに書き出す")
     args = parser.parse_args()
-    if args.collect and (args.dry_run or args.no_summary or args.email_preview):
-        parser.error("--collect は --dry-run、--no-summary、--email-preview と一緒に使えない")
+    if args.collect and (args.dry_run or args.no_summary or args.email_preview or args.issue_preview):
+        parser.error("--collect は --dry-run、--no-summary、--email-preview、--issue-preview と一緒に使えない")
 
     cfg = load_config()
     apply_settings(cfg)
@@ -915,10 +1062,16 @@ def main() -> None:
 
 def run(args: argparse.Namespace, cfg: dict, warn) -> None:
     db = open_db()
-    # 未送信メールの再送は送信の回だけが行う。取得だけの回は何も送らない。
+    # 未送信メールと未送信の号の再送は送信の回だけが行う。取得だけの回は何も送らない。
     if not args.collect and not args.dry_run and cfg.get("mail", {}).get("enabled"):
         try:
             resend_pending_emails(cfg["mail"])
+        except Exception:
+            traceback.print_exc()
+    web_cfg = cfg.get("web", {})
+    if not args.collect and not args.dry_run and web_cfg.get("enabled"):
+        try:
+            resend_pending_issues(web_cfg)
         except Exception:
             traceback.print_exc()
     run_id = db.execute("INSERT INTO runs (started_at, status) VALUES (?, 'running')", (now_iso(),)).lastrowid
@@ -1003,19 +1156,27 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         if len(passed) > len(candidates):
             passed_text = tr("passed_top", passed=len(passed), candidates=len(candidates))
         stats_line = tr("stats", runs=runs, fetched=fetched, inserted=inserted, passed=passed_text, trends=stats["trends"])
-        header = tr("header", title=TEXT[LANGUAGE]["title"], time=f"{datetime.now(TZ):%m/%d %H:%M}", stats=stats_line)
+        # 号の時刻はここで1回だけ取る。見出し、メール、Web版で分が食い違わないように。
+        sent_at = datetime.now(TZ)
+        header = tr("header", title=TEXT[LANGUAGE]["title"], time=f"{sent_at:%m/%d %H:%M}", stats=stats_line)
         # 取得や判定の失敗は Discord のヘッダにだけ書く。メールには入れない。
         for failed_stage, reason in errors:
             header += "\n" + tr("header_warning", stage=stage_label(failed_stage), reason=one_line(reason, 200))
         row_map = {r["id"]: r for r in candidates}
         messages = build_messages(header, trends, row_map)
         mail_cfg = cfg.get("mail", {})
-        email = build_email(trends, row_map, stats_line) if mail_cfg.get("enabled") else None
+        email = build_email(trends, row_map, stats_line, sent_at) if mail_cfg.get("enabled") else None
+        issue = build_issue(trends, row_map, stats_line, sent_at) if web_cfg.get("enabled") else None
         if args.dry_run:
             print(json.dumps(messages, ensure_ascii=False, indent=2))
             if email and args.email_preview:
                 args.email_preview.write_text(email[2])
                 log(f"メールの件名: {email[0]} / HTML: {args.email_preview}")
+            if issue:
+                if args.issue_preview:
+                    args.issue_preview.write_text(json.dumps(issue, ensure_ascii=False, indent=2))
+                log(f"Web版に載せる号: {issue['id']}（{len(issue['topics'])}トピック）"
+                    + (f" / JSON: {args.issue_preview}" if args.issue_preview else ""))
             finish("dry_run", error=format_errors(errors) or None)
             return
         webhook = read_secret("discord_webhook")
@@ -1024,8 +1185,8 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         finish("posted", error=format_errors(errors) or None, message_ids=message_ids)
         log(f"Discord送信: message_id={','.join(message_ids)}")
 
+        # Discord は送れているので、メールと Web版の失敗は警告に留めて run を posted のままにする。
         if email:
-            # Discord は送れているので、メールの失敗は警告に留めて run を posted のままにする。
             stage = Stage.MAIL
             try:
                 result = send_email(mail_cfg, *email)
@@ -1034,8 +1195,25 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
                 traceback.print_exc()
                 saved = save_pending_email(mail_cfg, email)
                 log(f"メールを保存した（次回再送）: {saved.name}")
-                finish("posted", error=format_errors(errors + [(stage, str(e))]), message_ids=message_ids)
+                errors.append((stage, str(e)))
+                finish("posted", error=format_errors(errors), message_ids=message_ids)
                 warn(tr("mail_failed", reason=one_line(str(e), 300), name=saved.name))
+        if issue:
+            stage = Stage.WEB
+            try:
+                publish_issue(web_cfg, issue)
+            except Exception as e:
+                traceback.print_exc()
+                reason = str(e) or type(e).__name__
+                errors.append((stage, reason))
+                finish("posted", error=format_errors(errors), message_ids=message_ids)
+                try:
+                    saved_name = save_pending_issue(issue).name
+                    log(f"号を保存した（次回再送）: {saved_name}")
+                except OSError as save_error:
+                    traceback.print_exc()
+                    saved_name = f"{issue['id']}.json: {save_error}"
+                warn(tr("web_failed", reason=one_line(reason, 300), name=saved_name))
     except Exception as e:
         traceback.print_exc()
         fail(errors + [(stage, str(e) or type(e).__name__)])

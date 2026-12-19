@@ -27,7 +27,7 @@ def english(env, claude) -> None:
 
 def test_example_config_only_adds_keys_to_the_previous_example():
     new = tomllib.loads((REPO / "config.example.toml").read_text())
-    for key in ("language", "timezone", "keychain"):
+    for key in ("language", "timezone", "keychain", "web"):
         new.pop(key)
     assert new == tomllib.loads(OLD_CONFIG.read_text())
 
@@ -143,6 +143,7 @@ def test_read_secret_uses_environment_variables_without_keychain(no_keychain, mo
         "discord_webhook": "X_TL_DIGEST_DISCORD_WEBHOOK",
         "mail_url": "X_TL_DIGEST_MAIL_URL",
         "mail_token": "X_TL_DIGEST_MAIL_TOKEN",
+        "web_token": "X_TL_DIGEST_WEB_TOKEN",
     }
     assert digest.SECRET_ENV == names, "README に書いた環境変数の名前と同じ"
     for secret, var in names.items():
@@ -230,6 +231,7 @@ def test_default_keychain_service_names_are_unchanged():
         "discord_webhook": "x-tl-digest.discord-webhook",
         "mail_url": "claudecode-mail-proxy.url",
         "mail_token": "claudecode-mail-proxy.token",
+        "web_token": "x-tl-digest.news-token",
     }
 
 
