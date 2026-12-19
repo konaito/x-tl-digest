@@ -521,6 +521,8 @@ body:not([data-page="front"], [data-page="issue"]) .site-main { max-width: 840px
 .word-contents .word-mark svg { width: 14px; height: 14px; }
 .word-contents .word-mark-text { font-size: 10px; }
 .words-layout .side-more { margin-top: 16px; }
+.word-contents [aria-current] .keyword-name { color: var(--link); font-weight: 700; }
+.word-contents [aria-current] .word-mark { color: var(--link); }
 
 
 @media (max-width: 959px) {
