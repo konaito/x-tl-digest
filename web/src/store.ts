@@ -30,7 +30,7 @@ function toSummary(row: SummaryRow): IssueSummary {
 
 type D1 = Pick<D1Database, "prepare" | "batch">;
 
-function d1(): D1 {
+export function d1(): D1 {
   return (db as unknown as { $client: D1 }).$client;
 }
 
@@ -67,12 +67,12 @@ export async function upsertIssue(issue: Issue): Promise<{ created: boolean }> {
   const placeholders = ISSUE_COLUMNS.map((_, i) => `?${i + 2}`).join(", ");
   const updates = ISSUE_COLUMNS.map((column) => `${column} = excluded.${column}`).join(", ");
   const c = d1();
-  const [upserted] = await c.batch<{ created_at: string }>([
+  const [existed] = await c.batch<{ existed: number }>([
+    c.prepare("SELECT EXISTS (SELECT 1 FROM issues WHERE id = ?1) AS existed").bind(issue.id),
     c
       .prepare(
         `INSERT INTO issues (id, ${ISSUE_COLUMNS.join(", ")}, created_at) VALUES (?1, ${placeholders}, ?${ISSUE_COLUMNS.length + 2})
-         ON CONFLICT (id) DO UPDATE SET ${updates}
-         RETURNING created_at`,
+         ON CONFLICT (id) DO UPDATE SET ${updates}`,
       )
       .bind(issue.id, ...values, now),
     c.prepare("DELETE FROM topic_keywords WHERE issue_id = ?1").bind(issue.id),
@@ -83,7 +83,7 @@ export async function upsertIssue(issue: Issue): Promise<{ created: boolean }> {
       )
       .bind(issue.id, JSON.stringify(keywordRows)),
   ]);
-  return { created: upserted.results[0].created_at === now };
+  return { created: Number(existed.results[0].existed) === 0 };
 }
 
 export async function listIssues(before: string | undefined, limit: number): Promise<{ items: IssueSummary[]; next?: string }> {

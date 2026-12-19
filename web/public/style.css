@@ -713,6 +713,29 @@ summary:focus-visible {
   color: var(--muted-foreground);
 }
 
+.push-toggle {
+  height: 36px;
+  margin-top: 12px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.push-toggle:hover:enabled {
+  border-color: var(--ring);
+}
+
+.push-toggle:disabled {
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
 .rank-list {
   margin: 0;
   padding: 0;

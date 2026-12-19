@@ -321,6 +321,24 @@ bunx void secret put NEWS_API_TOKEN
 
 新しくできた `web/void.lock.json` をコミットすると、以後は `web/` を変えた `main` への push ごとに `.github/workflows/void-deploy.yml` がデプロイする。この workflow には、repo の secret の `CLOUDFLARE_API_TOKEN` が要る。
 
+### 新しい号の通知
+
+サイトは PWA で、ホーム画面に入れられる。トップの「新しい号の通知」から登録すると、新しい号が載ったときに Web Push の通知が届く。登録にログインは要らない。iPhone と iPad では、Safari の共有ボタンから「ホーム画面に追加」し、ホーム画面から開いたときだけ通知を受け取れる（iOS 16.4 以降）。
+
+通知を出すのは、`POST /api/issues` で初めて載った号のうち、`sent_at` が今から6時間以内のものだけである。同じ `id` の載せ直しと古い号では出さない。通知には号の題と日時、先頭の見出し3件が出て、押すと号のページが開く。
+
+通知には VAPID の鍵の組が要る。自分の分では、鍵を作って Worker の secret に入れる。
+
+```sh
+cd web
+bunx web-push generate-vapid-keys --json > /tmp/vapid.json
+jq -j .publicKey /tmp/vapid.json | bunx void secret put VAPID_PUBLIC_KEY
+jq -j .privateKey /tmp/vapid.json | bunx void secret put VAPID_PRIVATE_KEY
+rm /tmp/vapid.json
+```
+
+鍵を替えると、それまでの登録には届かなくなる。秘密鍵は手元にも控えておく。`VAPID_PUBLIC_KEY` と `VAPID_PRIVATE_KEY` のどちらかが無い間、通知の口は 503 を返し、新しい号でも通知を送らない。手元で通知を試すときは、同じ2つを `web/.env` に書く。
+
 ## テスト
 
 ```sh

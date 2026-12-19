@@ -2,11 +2,14 @@
 
 web-local: web/ の git が知っているファイルだけを使い捨てのディレクトリへ写し、手元の D1 と vite を起動して、
            作り物の号を POST し、各画面と出口を確かめる。本番と、web/.void の手元の D1 と、5317 の dev サーバーには触らない。
-web-prod:  https://news.konaito.com を読むだけ。POST は token なしと違う token の2回だけで、本文は {} にする。
+           通知は push_receiver.ts の受け口に向け、本物の push のサービスには送らない。
+web-prod:  https://news.konaito.com を読むだけ。POST は、本文 {} を /api/issues へ token なしと違う token で2回、
+           /api/push/subscriptions へ POST の1回と、登録の無い endpoint の DELETE の1回を送る。どれも行を作らない。
            リダイレクトは追わずに 301 と Location を見る。
            Keychain の token は読まない。
 """
 
+import base64
 import json
 import os
 import re
@@ -23,10 +26,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Callable
 
 PROD_BASE = "https://news.konaito.com"
 DEV_PORT = 5317
@@ -45,6 +50,18 @@ VOID_ELEMENTS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "li
 # node_modules の中のキャッシュは、親の 5317 の dev サーバーと共有させないため写しに持たせない
 NODE_MODULES_PRIVATE = {".vite", ".vite-temp", ".cache", ".mf"}
 VIEWPORTS = [(390, 844), (1280, 800)]
+JST = timezone(timedelta(hours=9))
+RECEIVER = Path(__file__).with_name("push_receiver.ts")
+PUSH_TTL_SECONDS = 6 * 60 * 60
+PUSH_HEADLINES = 3
+PUSH_BODY_MAX_BYTES = 4096
+PUSH_SLOW_MS = 3000
+PUSH_STATES = {"unsupported", "ios-install", "unavailable", "off", "on", "denied", "busy", "error"}
+MANIFEST_ICON_SIZES = {"192x192", "512x512"}
+FIXED_ICONS = [("/apple-touch-icon-180x180.png", {"image/png"}), ("/favicon.ico", {"image/x-icon", "image/vnd.microsoft.icon"})]
+EXTENSIONS = {"text/html": "html", "application/json": "json", "application/atom+xml": "xml", "text/markdown": "md",
+              "text/plain": "txt", "application/manifest+json": "webmanifest", "text/javascript": "js",
+              "application/javascript": "js", "image/png": "png", "image/x-icon": "ico", "image/vnd.microsoft.icon": "ico"}
 
 
 class Node:
@@ -137,6 +154,7 @@ class Recorder:
         self.responses: list[dict] = []
         self.checks: dict[str, bool] = {}
         self.details: dict[str, object] = {}
+        self.redactions: dict[str, str] = {}
         (evid / "responses").mkdir(parents=True, exist_ok=True)
 
     def check(self, name: str, ok: bool, detail: object = None) -> bool:
@@ -169,10 +187,12 @@ class Recorder:
                 break
             except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
                 resp = Resp(0, "", b"", attempt, repr(e))
-        ext = {"text/html": "html", "application/json": "json", "application/atom+xml": "xml",
-               "text/markdown": "md", "text/plain": "txt"}.get(resp.ctype, "bin")
+        ext = EXTENSIONS.get(resp.ctype, "bin")
         name = f"{len(self.responses) + 1:03d}-{re.sub(r'[^A-Za-z0-9.-]+', '_', label)}.{ext}"
-        (self.evid / "responses" / name).write_bytes(resp.body)
+        saved = resp.body
+        for value, mark in self.redactions.items():
+            saved = saved.replace(value.encode(), mark.encode())
+        (self.evid / "responses" / name).write_bytes(saved)
         self.responses.append({"label": label, "method": method, "path": path, "auth": auth_kind,
                                "status": resp.status, "content_type": resp.ctype, "attempts": resp.attempts,
                                "error": resp.error, "location": resp.location, "file": f"responses/{name}"})
@@ -686,18 +706,30 @@ def check_unauthorized(rec: Recorder, body: bytes, wrong_token: str, note: str) 
         expect(rec, f"POST /api/issues（token {'なし' if kind == 'none' else '違い'}、{note}）", resp, 401, "application/json")
 
 
+def agent_browser(evid: Path, session: str, *args: str, timeout: float = 90) -> subprocess.CompletedProcess:
+    proc = subprocess.run(["agent-browser", "--session", session, *args], capture_output=True, text=True, timeout=timeout)
+    with (evid / "agent-browser.log").open("a") as f:
+        f.write(f"$ agent-browser --session {session} {' '.join(args)}\nexit={proc.returncode}\n{proc.stdout}{proc.stderr}\n")
+    return proc
+
+
+def eval_json(evid: Path, session: str, script: str) -> dict:
+    proc = agent_browser(evid, session, "eval", script)
+    try:
+        seen = json.loads(proc.stdout.strip().splitlines()[-1])
+        seen = json.loads(seen) if isinstance(seen, str) else seen
+    except (ValueError, IndexError):
+        seen = {"raw": proc.stdout, "stderr": proc.stderr}
+    return seen if isinstance(seen, dict) else {"raw": seen}
+
+
 def screenshots(rec: Recorder, session: str, pages: list[tuple[str, str]]) -> list[str]:
     shots_dir = rec.evid / "screenshots"
     shots_dir.mkdir(exist_ok=True)
-    log = rec.evid / "agent-browser.log"
     taken = []
 
     def ab(*args: str, timeout: float = 90) -> subprocess.CompletedProcess:
-        proc = subprocess.run(["agent-browser", "--session", session, *args], capture_output=True, text=True,
-                              timeout=timeout)
-        with log.open("a") as f:
-            f.write(f"$ agent-browser --session {session} {' '.join(args)}\nexit={proc.returncode}\n{proc.stdout}{proc.stderr}\n")
-        return proc
+        return agent_browser(rec.evid, session, *args, timeout=timeout)
 
     for width, height in VIEWPORTS:
         for name, path in pages:
@@ -706,16 +738,9 @@ def screenshots(rec: Recorder, session: str, pages: list[tuple[str, str]]) -> li
             ab("set", "viewport", str(width), str(height))
             shot = shots_dir / f"{name}-{width}.png"
             ab("screenshot", "--full", str(shot))
-            state = ab("eval", "JSON.stringify({page: document.body.dataset.page, "
-                               "overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, "
-                               "width: window.innerWidth})")
-            try:
-                seen = json.loads(state.stdout.strip().splitlines()[-1])
-                seen = json.loads(seen) if isinstance(seen, str) else seen
-            except (ValueError, IndexError):
-                seen = {"raw": state.stdout, "stderr": state.stderr}
-            if not isinstance(seen, dict):
-                seen = {"raw": seen}
+            seen = eval_json(rec.evid, session, "JSON.stringify({page: document.body.dataset.page, "
+                             "overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, "
+                             "width: window.innerWidth})")
             rec.check(f"{label}: 開けてスクショが残った", opened.returncode == 0 and shot.exists() and shot.stat().st_size > 0,
                       {"exit": opened.returncode, "stderr": opened.stderr[-500:]})
             rec.check(f"{label}: 画面の幅が {width} で、横にはみ出さない",
@@ -726,10 +751,11 @@ def screenshots(rec: Recorder, session: str, pages: list[tuple[str, str]]) -> li
 
 
 def close_browser(session: str, evid: Path) -> int:
-    proc = subprocess.run(["agent-browser", "--session", session, "close"], capture_output=True, text=True, timeout=60)
-    with (evid / "agent-browser.log").open("a") as f:
-        f.write(f"$ agent-browser --session {session} close\nexit={proc.returncode}\n{proc.stdout}{proc.stderr}\n")
-    return proc.returncode
+    return agent_browser(evid, session, "close", timeout=60).returncode
+
+
+def front_app() -> str:
+    return subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
 
 
 def listening_pids(port: int) -> list[int]:
@@ -888,7 +914,8 @@ def wait_ready(server: subprocess.Popen, base: str, seconds: float = 90) -> bool
 
 
 def start_local(repo: Path, scratch: Path, evid: Path, rec: Recorder, summary: dict, token: str,
-                extra_env: dict[str, str] | None = None) -> subprocess.Popen | None:
+                extra_env: dict[str, str] | None = None,
+                prepare: Callable[[], dict[str, str] | None] | None = None) -> subprocess.Popen | None:
     if not rec.check("使い捨てのディレクトリが空で始まる", not any(scratch.iterdir()), str(scratch)):
         return None
     summary["copied"] = copy_web(repo, scratch)
@@ -902,7 +929,13 @@ def start_local(repo: Path, scratch: Path, evid: Path, rec: Recorder, summary: d
     if not rec.check("void db migrate が使い捨てのディレクトリの .void に手元の D1 を作る",
                      migrate.returncode == 0 and any("/d1/" in f for f in d1_files), summary["migrate"]):
         return None
-    (scratch / ".env").write_text(f"NEWS_API_TOKEN={token}\n" + "".join(f"{k}={v}\n" for k, v in (extra_env or {}).items()))
+    extra_env = dict(extra_env or {})
+    if prepare is not None:
+        prepared = prepare()
+        if prepared is None:
+            return None
+        extra_env.update(prepared)
+    (scratch / ".env").write_text(f"NEWS_API_TOKEN={token}\n" + "".join(f"{k}={v}\n" for k, v in extra_env.items()))
     (scratch / ".env").chmod(0o600)
     (scratch / "verify.vite.config.ts").write_text(
         'import { mergeConfig } from "vite";\nimport base from "./vite.config.ts";\n\n'
@@ -913,7 +946,8 @@ def start_local(repo: Path, scratch: Path, evid: Path, rec: Recorder, summary: d
     cmd = ["bunx", "vite", "--config", "verify.vite.config.ts", "--port", str(port), "--strictPort"]
     (evid / "command.txt").write_text(
         f"cwd={scratch}\nbunx void db migrate\n{' '.join(cmd)}\n"
-        ".env: NEWS_API_TOKEN=<実行ごとの乱数 64 文字。証拠には残さない>\n")
+        ".env: NEWS_API_TOKEN=<実行ごとの乱数 64 文字。証拠には残さない>\n"
+        + "".join(f".env: {k}=<値は証拠に残さない>\n" for k in extra_env))
     server = subprocess.Popen(cmd, cwd=scratch, env=env, stdout=(evid / "server.log").open("w"),
                               stderr=subprocess.STDOUT, start_new_session=True)
     rec.base = f"http://127.0.0.1:{port}"
@@ -947,8 +981,286 @@ def check_keyword_pages(rec: Recorder, after: list[dict]) -> None:
     check_keyword_page(rec, "知らない語 /keywords?k=nosuchkeyword", rec.fetch("keyword unknown", keyword_query("nosuchkeyword")),
                        "nosuchkeyword", [], status=404)
 
+def check_pwa_page(rec: Recorder, label: str, tree: Node) -> None:
+    head = tree.first("head")
+    manifests = [link.attrs.get("href") for link in (head.find("link", {"rel": "manifest"}) if head else [])]
+    rec.check(f"{label}: head に /manifest.webmanifest への link[rel=manifest] が1つある",
+              manifests == ["/manifest.webmanifest"], manifests)
+    sections = tree.find("section", {"data-role": "push"})
+    toggles = sections[0].find("button", {"data-role": "push-toggle"}) if len(sections) == 1 else []
+    shape = {"sections": len(sections), "toggles": len(toggles),
+             "data-push-state": sections[0].attrs.get("data-push-state") if sections else None,
+             "disabled": "disabled" in toggles[0].attrs if toggles else None}
+    rec.check(f"{label}: section[data-role=push] が1つあり、中に button[data-role=push-toggle] が1つある",
+              len(sections) == 1 and len(toggles) == 1, shape)
+    rec.check(f"{label}: サーバーが返す通知の欄は data-push-state=loading で、ボタンが disabled",
+              shape["data-push-state"] == "loading" and shape["disabled"] is True, shape)
 
-def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: str) -> None:
+
+def check_pwa_assets(rec: Recorder) -> None:
+    manifest = rec.fetch("manifest", "/manifest.webmanifest")
+    expect(rec, "/manifest.webmanifest", manifest, 200, "application/manifest+json")
+    data = manifest.json() if isinstance(manifest.json(), dict) else {}
+    rec.check("/manifest.webmanifest: name が x-tl-digest、start_url が /、display が standalone",
+              (data.get("name"), data.get("start_url"), data.get("display")) == ("x-tl-digest", "/", "standalone"),
+              {k: data.get(k) for k in ("name", "start_url", "display")})
+    icons = [i for i in data.get("icons", []) if isinstance(i, dict)] if isinstance(data.get("icons"), list) else []
+    sizes = {i.get("sizes") for i in icons if "any" in str(i.get("purpose", "any")).split()}
+    rec.check("/manifest.webmanifest: icons に purpose any の 192x192 と 512x512、purpose maskable の1件がある",
+              MANIFEST_ICON_SIZES <= sizes and any("maskable" in str(i.get("purpose", "")).split() for i in icons),
+              [(i.get("src"), i.get("sizes"), i.get("purpose")) for i in icons])
+    for src in dict.fromkeys(i.get("src") for i in icons):
+        if not isinstance(src, str) or not src.startswith("/"):
+            rec.check(f"manifest の icon {src}: src が / から始まる", False, src)
+            continue
+        expect(rec, f"manifest の icon {src}", rec.fetch(f"icon {src}", src), 200, "image/png")
+    for path, types in FIXED_ICONS:
+        resp = rec.fetch(f"icon {path}", path)
+        rec.check(f"{path}: 状態コードが 200", resp.status == 200, {"status": resp.status, "error": resp.error})
+        rec.check(f"{path}: content-type が {' か '.join(sorted(types))}", resp.ctype in types, resp.ctype)
+    worker = rec.fetch("service worker", "/sw.js")
+    rec.check("/sw.js: 状態コードが 200", worker.status == 200, {"status": worker.status, "error": worker.error})
+    rec.check("/sw.js: content-type が javascript", "javascript" in worker.ctype, worker.ctype)
+
+
+SW_PROBE = ("(async () => { const sw = navigator.serviceWorker; const r = sw ? await sw.getRegistration('/') : undefined; "
+            "const s = document.querySelector('section[data-role=push]'); "
+            "return JSON.stringify({serviceWorker: Boolean(sw), scope: r ? r.scope : null, "
+            "active: r && r.active ? r.active.state : null, script: r && r.active ? r.active.scriptURL : null, "
+            "pushState: s ? s.dataset.pushState : null, permission: typeof Notification === 'undefined' ? null "
+            ": Notification.permission}); })()")
+
+
+def check_service_worker(rec: Recorder, summary: dict, session: str, seconds: float = 20) -> None:
+    label = "ブラウザ トップ（headless）"
+    opened = agent_browser(rec.evid, session, "open", rec.base + "/")
+    seen: dict = {}
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        seen = eval_json(rec.evid, session, SW_PROBE)
+        if seen.get("active") == "activated" and seen.get("pushState") not in (None, "loading", "busy"):
+            break
+        time.sleep(1)
+    summary["service_worker"] = seen
+    rec.check(f"{label}: 開けた", opened.returncode == 0, {"exit": opened.returncode, "stderr": opened.stderr[-500:]})
+    rec.check(f"{label}: service worker が scope {rec.base}/ で /sw.js を登録し、active が activated になる",
+              seen.get("scope") == rec.base + "/" and seen.get("script") == rec.base + "/sw.js"
+              and seen.get("active") == "activated", seen)
+    rec.check(f"{label}: data-push-state が loading から取り決めの値に変わる", seen.get("pushState") in PUSH_STATES, seen)
+
+
+def check_pwa(rec: Recorder, summary: dict, session: str) -> None:
+    check_pwa_page(rec, "トップ / の PWA", parse_html(rec.fetch("front pwa", "/").body))
+    check_pwa_assets(rec)
+    check_service_worker(rec, summary, session)
+
+
+def b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def b64url_bytes(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+@dataclass
+class PushReceiver:
+    base: str
+    log: Path
+    public_key: str = ""
+    private_key: str = ""
+
+    def control(self, path: str, data: dict | None = None) -> dict:
+        body = None if data is None else json.dumps(data).encode()
+        request = urllib.request.Request(self.base + path, data=body, method="GET" if data is None else "POST",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=10) as r:
+            return json.loads(r.read())
+
+    def subscriber(self, endpoint: str, status: int = 201, delay_ms: int = 0) -> dict:
+        return self.control("/control/subscribers", {"endpoint": endpoint, "status": status, "delay_ms": delay_ms})
+
+    def deliveries(self) -> list[dict]:
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines() if line.strip()]
+
+    def wait_for(self, count: int, seconds: float = 30) -> list[dict]:
+        deadline = time.time() + seconds
+        while time.time() < deadline and len(self.deliveries()) < count:
+            time.sleep(0.5)
+        return self.deliveries()
+
+
+def start_receiver(scratch: Path, evid: Path, rec: Recorder, summary: dict) -> tuple[subprocess.Popen | None, PushReceiver | None]:
+    port = free_port()
+    receiver = PushReceiver(f"http://127.0.0.1:{port}", evid / "push-deliveries.jsonl")
+    cmd = ["bun", "run", str(RECEIVER), "--webpush", str(scratch / "tests" / "webpush.ts"), "--port", str(port),
+           "--log", str(receiver.log)]
+    proc = subprocess.Popen(cmd, cwd=scratch, stdout=(evid / "push-receiver.log").open("w"), stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    summary["push_receiver"] = {"pid": proc.pid, "port": port, "command": cmd}
+    ready = False
+    deadline = time.time() + 30
+    while time.time() < deadline and proc.poll() is None and not ready:
+        try:
+            ready = receiver.control("/control/health") == {"ok": True}
+        except (urllib.error.URLError, OSError, ValueError):
+            time.sleep(0.5)
+    keys = receiver.control("/control/vapid") if ready else {}
+    receiver.public_key, receiver.private_key = keys.get("publicKey", ""), keys.get("privateKey", "")
+    ok = rec.check("通知の受け口が立ち、実行ごとの VAPID の鍵を返す",
+                   ready and len(b64url_bytes(receiver.public_key)) == 65 and len(b64url_bytes(receiver.private_key)) == 32,
+                   {"ready": ready, "exit": proc.poll()})
+    if receiver.public_key:
+        rec.redactions = {receiver.private_key: "<VAPID_PRIVATE_KEY>", receiver.public_key: "<VAPID_PUBLIC_KEY>"}
+    return proc, receiver if ok else None
+
+
+def subscription_body(sub: dict, **changes) -> bytes:
+    keys = {**sub["keys"], **changes.pop("keys", {})}
+    return json.dumps({"endpoint": sub["endpoint"], "expirationTime": None, "keys": keys, **changes}).encode()
+
+
+def push_call(rec: Recorder, label: str, method: str, body: bytes) -> Resp:
+    return rec.fetch(label, "/api/push/subscriptions", method=method, body=body)
+
+
+def check_push_api(rec: Recorder, push: PushReceiver, tag: str) -> None:
+    key = rec.fetch("push key", "/api/push/key")
+    expect(rec, "GET /api/push/key", key, 200, "application/json")
+    got = key.json()
+    rec.check("GET /api/push/key: ok が true で、publicKey が台本の作った VAPID の公開鍵と同じ",
+              got.get("ok") is True and got.get("publicKey") == push.public_key,
+              {"ok": got.get("ok"), "same": got.get("publicKey") == push.public_key, "keys": sorted(got)})
+
+    probe = push.subscriber(f"https://fcm.googleapis.com/fcm/send/xtl-verify-{tag}-api")
+    p256dh, auth = b64url_bytes(probe["keys"]["p256dh"]), b64url_bytes(probe["keys"]["auth"])
+    bad = [
+        ("endpoint が http", subscription_body({**probe, "endpoint": probe["endpoint"].replace("https://", "http://", 1)})),
+        ("endpoint のホストが push のサービスでない", subscription_body({**probe, "endpoint": f"https://example.com/push/xtl-verify-{tag}"})),
+        ("p256dh が 64 バイト", subscription_body(probe, keys={"p256dh": b64url(p256dh[:64])})),
+        ("auth が 15 バイト", subscription_body(probe, keys={"auth": b64url(auth[:15])})),
+        ("本文が JSON でない", b"not json"),
+    ]
+    for name, body in bad:
+        expect(rec, f"POST /api/push/subscriptions（{name}）", push_call(rec, f"push subscribe bad {name}", "POST", body),
+               400, "application/json")
+    big = subscription_body(probe, padding="x" * (PUSH_BODY_MAX_BYTES + 1))
+    expect(rec, f"POST /api/push/subscriptions（本文が {PUSH_BODY_MAX_BYTES} バイトを超える）",
+           push_call(rec, "push subscribe too large", "POST", big), 413, "application/json")
+    for name, status, created in (("新しい購読", 201, True), ("同じ endpoint の購読", 200, False)):
+        resp = push_call(rec, f"push subscribe {name}", "POST", subscription_body(probe))
+        expect(rec, f"POST /api/push/subscriptions（{name}）", resp, status, "application/json")
+        rec.check(f"POST /api/push/subscriptions（{name}）: created が {str(created).lower()}",
+                  resp.json() == {"ok": True, "created": created}, resp.body[:300].decode(errors="replace"))
+    target = json.dumps({"endpoint": probe["endpoint"]}).encode()
+    for name, deleted in (("登録した endpoint の解除", True), ("解除済みの endpoint の解除", False)):
+        resp = push_call(rec, f"push unsubscribe {name}", "DELETE", target)
+        expect(rec, f"DELETE /api/push/subscriptions（{name}）", resp, 200, "application/json")
+        rec.check(f"DELETE /api/push/subscriptions（{name}）: deleted が {str(deleted).lower()}",
+                  resp.json() == {"ok": True, "deleted": deleted}, resp.body[:300].decode(errors="replace"))
+    wrong = json.dumps({"endpoint": probe["endpoint"].replace("https://", "http://", 1)}).encode()
+    expect(rec, "DELETE /api/push/subscriptions（endpoint が http）",
+           push_call(rec, "push unsubscribe bad", "DELETE", wrong), 400, "application/json")
+
+
+def push_subscribers(push: PushReceiver, tag: str) -> list[dict]:
+    plans = [
+        ("fcm", f"https://fcm.googleapis.com/fcm/send/xtl-verify-{tag}-ok", 201, 0, True),
+        ("mozilla-slow", f"https://updates.push.services.mozilla.com/wpush/v2/xtl-verify-{tag}-slow", 201, PUSH_SLOW_MS, True),
+        ("apple-410", f"https://web.push.apple.com/xtl-verify-{tag}-gone", 410, 0, False),
+        ("windows-404", f"https://wns2-par02p.notify.windows.com/w/?token=xtl-verify-{tag}-missing", 404, 0, False),
+        ("fcm-500", f"https://fcm.googleapis.com/fcm/send/xtl-verify-{tag}-error", 500, 0, True),
+    ]
+    return [{"name": name, "status": status, "delay_ms": delay, "kept": kept,
+             **push.subscriber(endpoint, status=status, delay_ms=delay)}
+            for name, endpoint, status, delay, kept in plans]
+
+
+def register_push_subscribers(rec: Recorder, subs: list[dict]) -> None:
+    got = {s["name"]: push_call(rec, f"push subscribe {s['name']}", "POST", subscription_body(s)).json() for s in subs}
+    rec.check(f"送る確かめの購読 {len(subs)} 件（返す状態コード {sorted({s['status'] for s in subs})}）を登録すると、全部 created が true",
+              all(v == {"ok": True, "created": True} for v in got.values()), got)
+
+
+def fresh_issue() -> dict:
+    sent_at = datetime.now(JST).replace(microsecond=0).isoformat()
+    return issue(sent_at, "ja", "digest", [
+        topic("e1", "通知の確かめ 1 本目", summary="今の号。"),
+        topic("e2", "通知の確かめ 2 本目", take="所感。"),
+        topic("e3", "通知の確かめ 3 本目", summary="3件目まで通知に載る。"),
+        topic("e4", "通知に載らない 4 本目", summary="4件目は通知に載らない。"),
+    ])
+
+
+def notice_for(item: dict) -> dict:
+    _, month, day = item["id"][:10].split("-")
+    hm = item["id"][11:]
+    return {"title": f"{item['title']} {int(month)}/{int(day)} {hm[:2]}:{hm[2:]}",
+            "body": "\n".join(t["title"] for t in item["topics"][:PUSH_HEADLINES]),
+            "url": f"/issues/{item['id']}", "tag": f"issue-{item['id']}"}
+
+
+def origin_of(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def check_push_sending(rec: Recorder, summary: dict, push: PushReceiver, subs: list[dict], token: str) -> None:
+    time.sleep(2)
+    old = push.deliveries()
+    rec.check("古い sent_at の号（A、B、C、B の上書き、ページ送りの38号、D）の POST では受け口に何も届かない",
+              old == [], [d.get("endpoint") for d in old])
+
+    fresh = fresh_issue()
+    started = time.monotonic()
+    created = post(rec, "post fresh", fresh, token)
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    summary["push_fresh_post"] = {"id": fresh["id"], "sent_at": fresh["sent_at"], "elapsed_ms": elapsed_ms,
+                                  "slow_subscriber_ms": PUSH_SLOW_MS}
+    expect(rec, "POST /api/issues（sent_at が今の号）", created, 201, "application/json")
+    rec.check("POST /api/issues（sent_at が今の号）: created が true",
+              created.json() == {"ok": True, "id": fresh["id"], "created": True}, created.body[:300].decode(errors="replace"))
+    rec.check(f"POST /api/issues（sent_at が今の号）: 応答が遅い購読（{PUSH_SLOW_MS}ms）を待たずに返る",
+              elapsed_ms < PUSH_SLOW_MS, elapsed_ms)
+
+    got = push.wait_for(len(subs))
+    counts = Counter(d.get("endpoint") for d in got)
+    rec.check(f"今の号の POST で、登録した購読 {len(subs)} 件に1通ずつ届き、ほかの endpoint には届かない",
+              counts == Counter(s["endpoint"] for s in subs), dict(counts))
+    expected = notice_for(fresh)
+    rec.check("届いた通知が全部復号でき、title、body、url、tag が今の号から作った値と同じ",
+              bool(got) and all(d.get("payload") == expected for d in got),
+              {"expected": expected, "got": [(d.get("endpoint"), d.get("payload"), d.get("error")) for d in got]})
+    now = time.time()
+    rec.check("届いた通知の VAPID の署名が合い、aud が endpoint の origin、sub が Worker の origin、exp が24時間以内",
+              bool(got) and all(d["vapid"].get("ok") and d["vapid"].get("aud") == origin_of(d["endpoint"])
+                                and d["vapid"].get("sub") == rec.base and now < d["vapid"].get("exp", 0) <= now + 24 * 3600 + 60
+                                for d in got),
+              [(d.get("endpoint"), d.get("vapid")) for d in got])
+    rec.check(f"届いた通知の Content-Encoding が aes128gcm で、TTL が {PUSH_TTL_SECONDS}",
+              bool(got) and all(d["headers"].get("content-encoding") == "aes128gcm"
+                                and d["headers"].get("ttl") == str(PUSH_TTL_SECONDS) for d in got),
+              [(d.get("endpoint"), d.get("headers")) for d in got])
+
+    time.sleep(2)
+    again = post(rec, "post fresh again", fresh, token)
+    expect(rec, "POST /api/issues（今の号の載せ直し）", again, 200, "application/json")
+    rec.check("POST /api/issues（今の号の載せ直し）: created が false",
+              again.json() == {"ok": True, "id": fresh["id"], "created": False}, again.body[:300].decode(errors="replace"))
+    time.sleep(5)
+    rec.check("今の号を載せ直しても、5秒待って新しく届かない", len(push.deliveries()) == len(got),
+              {"before": len(got), "after": len(push.deliveries())})
+
+    deleted = {s["name"]: push_call(rec, f"push unsubscribe {s['name']}", "DELETE",
+                                    json.dumps({"endpoint": s["endpoint"]}).encode()).json().get("deleted")
+               for s in subs}
+    rec.check("410 と 404 を返した購読は消え、201 と 500 を返した購読は残る（DELETE の deleted で見る）",
+              deleted == {s["name"]: s["kept"] for s in subs}, deleted)
+
+
+def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: str, push: PushReceiver) -> None:
     base = rec.base
     check_front(rec, "空のトップ /", rec.fetch("front empty", "/"), [], expected_top=[])
     empty = rec.fetch("archive empty", "/archive")
@@ -956,6 +1268,11 @@ def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: s
     rec.check("空のバックナンバー /archive: data-role=empty が出る", bool(parse_html(empty.body).find(attrs={"data-role": "empty"})))
     check_keyword_list(rec, "語が無いときの /keywords", rec.fetch("keywords empty", "/keywords"), [])
     check_api_keywords(rec, "語が無いときの /api/keywords", rec.fetch("api keywords empty", "/api/keywords"), [])
+
+    tag = secrets.token_hex(4)
+    check_push_api(rec, push, tag)
+    subs = push_subscribers(push, tag)
+    register_push_subscribers(rec, subs)
 
     check_unauthorized(rec, body_of(FIXTURE_A), wrong, "正しい号")
     check_state_unauthorized(rec, token, "NEWS_API_TOKEN の値。STATE_API_TOKEN は置いていない")
@@ -1029,6 +1346,7 @@ def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: s
     summary["screenshots"] = screenshots(rec, session, [
         ("front", "/"), ("archive", "/archive"), ("keywords", "/keywords"), ("keyword", keyword_query("Node.js")),
         ("issue-latest", f"/issues/{ids[0]}")])
+    check_pwa(rec, summary, session)
 
     fillers = [filler(m) for m in range(38)]
     statuses = [post(rec, f"post filler {f['id']}", f, token).status for f in fillers]
@@ -1083,6 +1401,8 @@ def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: s
               {"kept": {w: got_d.get(w) for w in kept_keys.values()},
                "dropped": [w for w in got_d if keyword_key(w) in map(keyword_key, D_DROPPED_WORDS)]})
 
+    check_push_sending(rec, summary, push, subs, token)
+
 
 def attempt(rec: Recorder, name: str, step) -> None:
     try:
@@ -1113,36 +1433,53 @@ def run_local(repo: Path, evid: Path) -> int:
     files_before = file_states(watched)
     summary: dict = {"scenario": "web-local", "evidence": str(evid), "source": source_state(repo),
                      "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                     "port_5317_listeners_before": listening_pids(DEV_PORT)}
+                     "port_5317_listeners_before": listening_pids(DEV_PORT), "front_app_before": front_app()}
     rec = Recorder(evid, "")
     scratch = Path(tempfile.mkdtemp(prefix="xtl-web-verify-"))
     session = f"xtl-verify-{evid.name.lower()}"
     token = secrets.token_hex(32)
-    state: dict = {"server": None, "browser": False}
+    state: dict = {"server": None, "browser": False, "receiver": None, "push": None}
+
+    def prepare() -> dict[str, str] | None:
+        state["receiver"], state["push"] = start_receiver(scratch, evid, rec, summary)
+        if state["push"] is None:
+            return None
+        return {"VAPID_PUBLIC_KEY": state["push"].public_key, "VAPID_PRIVATE_KEY": state["push"].private_key,
+                "PUSH_TEST_RECEIVER": state["push"].base + "/push"}
 
     def drive() -> None:
-        state["server"] = start_local(repo, scratch, evid, rec, summary, token)
+        state["server"] = start_local(repo, scratch, evid, rec, summary, token, prepare=prepare)
         if state["server"] is not None and summary["server"]["ready"]:
             state["browser"] = True
-            drive_local(rec, summary, session, token, secrets.token_hex(32))
+            drive_local(rec, summary, session, token, secrets.token_hex(32), state["push"])
+
+    def stopper(key: str, proc: subprocess.Popen):
+        def stop():
+            summary[key] = stop_server(proc)
+            return not summary[key]["group_left"], summary[key]
+        return stop
 
     try:
         guarded(rec, drive)
     finally:
         server = state["server"]
         if server is not None:
-            def stop():
-                summary["server_stop"] = stop_server(server)
-                return not summary["server_stop"]["group_left"], summary["server_stop"]
-            attempt(rec, "止めた後、vite のプロセスグループが残っていない", stop)
+            attempt(rec, "止めた後、vite のプロセスグループが残っていない", stopper("server_stop", server))
             attempt(rec, "止めた後、使い捨てのポートが空いている",
                     lambda: (listening_pids(summary["server"]["port"]) == [], summary["server"]["port"]))
+        if state["receiver"] is not None:
+            attempt(rec, "止めた後、通知の受け口のプロセスグループが残っていない", stopper("push_receiver_stop", state["receiver"]))
+            attempt(rec, "止めた後、通知の受け口のポートが空いている",
+                    lambda: (listening_pids(summary["push_receiver"]["port"]) == [], summary["push_receiver"]["port"]))
         if state["browser"]:
             attempt(rec, "agent-browser のセッションを閉じた", lambda: (close_browser(session, evid) == 0, session))
         shutil.rmtree(scratch, ignore_errors=True)
         rec.check("使い捨てのディレクトリが消えている", not scratch.exists(), str(scratch))
-        attempt(rec, "証拠のどのファイルにも手元の token が残っていない", lambda: (
-            not (leaked := [str(f) for f in evid.rglob("*") if f.is_file() and token.encode() in f.read_bytes()]), leaked))
+        hidden = {"token": token} | {mark.strip("<>"): value for value, mark in rec.redactions.items()}
+        attempt(rec, f"証拠のどのファイルにも、手元の {'、'.join(hidden)} が残っていない", lambda: (
+            not (leaked := [(str(f), name) for f in evid.rglob("*") if f.is_file()
+                            for name, value in hidden.items() if value and value.encode() in f.read_bytes()]), leaked))
+        summary["front_app_after"] = front_app()
         files_after = file_states(watched)
         summary["port_5317_listeners_after"] = listening_pids(DEV_PORT)
         summary["web_files_changed_during_run"] = sorted(
@@ -1199,22 +1536,48 @@ def drive_prod(rec: Recorder, summary: dict, session: str) -> None:
     check_bad_search(rec, "1文字の検索", rec.fetch("search one char", "/search?q=z"))
     check_unauthorized(rec, b"{}", secrets.token_hex(32), "本文 {}")
     check_state_unauthorized(rec, secrets.token_hex(32), "実行ごとの乱数")
+    check_prod_push(rec, summary)
     summary["screenshots"] = screenshots(rec, session, [
         ("front", "/"), ("archive", "/archive"), ("keywords", "/keywords"), ("issue-latest", f"/issues/{latest}")])
+    check_pwa(rec, summary, session)
+
+
+def check_prod_push(rec: Recorder, summary: dict) -> None:
+    key = rec.fetch("push key", "/api/push/key")
+    summary["push_key_status"] = key.status
+    rec.check("GET /api/push/key: 状態コードが 200 か 503（本番の鍵をまだ入れていない）", key.status in (200, 503),
+              {"status": key.status, "error": key.error})
+    rec.check("GET /api/push/key: content-type が application/json", key.ctype == "application/json", key.ctype)
+    if key.status == 200:
+        public = key.json().get("publicKey", "")
+        try:
+            raw = b64url_bytes(public) if isinstance(public, str) else b""
+        except ValueError:
+            raw = b""
+        rec.check("GET /api/push/key: publicKey が 65 バイトの非圧縮の点", len(raw) == 65 and raw[:1] == b"\x04", len(raw))
+    want = 400 if key.status == 200 else 503
+    resp = push_call(rec, "push subscribe {}", "POST", b"{}")
+    expect(rec, f"POST /api/push/subscriptions（本文 {{}}。key が {key.status} なので {want}）", resp, want, "application/json")
+    missing = json.dumps({"endpoint": f"https://fcm.googleapis.com/fcm/send/xtl-verify-missing-{secrets.token_hex(8)}"}).encode()
+    resp = push_call(rec, "push unsubscribe missing", "DELETE", missing)
+    expect(rec, "DELETE /api/push/subscriptions（登録の無い endpoint。D1 の push_subscriptions を引く）", resp, 200, "application/json")
+    rec.check("DELETE /api/push/subscriptions（登録の無い endpoint）: deleted が false",
+              resp.status == 200 and resp.json().get("deleted") is False, resp.body[:200].decode(errors="replace"))
 
 
 def run_prod(repo: Path, evid: Path) -> int:
     summary: dict = {"scenario": "web-prod", "evidence": str(evid), "base": PROD_BASE, "source": source_state(repo),
-                     "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                     "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "front_app_before": front_app()}
     session = f"xtl-verify-{evid.name.lower()}"
     rec = Recorder(evid, PROD_BASE)
     (evid / "command.txt").write_text(
         f"GET {PROD_BASE} の各ページと出口。POST /api/issues は token なしと実行ごとの乱数の token で、本文 {{}} の2回。"
-        "Keychain の token は読まない\n")
+        "POST /api/push/subscriptions は本文 {} の1回、DELETE は登録の無い endpoint の1回。Keychain の token は読まない\n")
     try:
         guarded(rec, lambda: drive_prod(rec, summary, session))
     finally:
         attempt(rec, "agent-browser のセッションを閉じた", lambda: (close_browser(session, evid) == 0, session))
+        summary["front_app_after"] = front_app()
         write_summary(evid, summary, rec)
     return exit_code(rec)
 

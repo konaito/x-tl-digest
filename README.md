@@ -323,6 +323,24 @@ When fetching and sending run on different machines, also set the state API toke
 
 Commit the new `web/void.lock.json`. After that, `.github/workflows/void-deploy.yml` deploys on every push to `main` that changes `web/`. It needs the repository secret `CLOUDFLARE_API_TOKEN`.
 
+### New issue notifications
+
+The site is a PWA that can be added to the home screen. Readers who turn on "新しい号の通知" on the front page get a Web Push notification when a new issue arrives. No sign-in is needed. On iPhone and iPad, notifications work only after adding the site to the home screen from Safari's share button and opening it from there (iOS 16.4 or later).
+
+A notification goes out only for an issue that `POST /api/issues` stores for the first time, and only when its `sent_at` is within the last 6 hours. Re-posting the same `id`, or posting an old issue, sends nothing. The notification shows the issue's title and time and its first three headlines, and opens the issue's page.
+
+Notifications need a VAPID key pair. For your own copy, create one and store it as Worker secrets:
+
+```sh
+cd web
+bunx web-push generate-vapid-keys --json > /tmp/vapid.json
+jq -j .publicKey /tmp/vapid.json | bunx void secret put VAPID_PUBLIC_KEY
+jq -j .privateKey /tmp/vapid.json | bunx void secret put VAPID_PRIVATE_KEY
+rm /tmp/vapid.json
+```
+
+Changing the keys stops delivery to every existing subscription, so keep a copy of the private key. While either `VAPID_PUBLIC_KEY` or `VAPID_PRIVATE_KEY` is missing, the notification routes return 503 and new issues send no notifications. To try notifications locally, put the same two values in `web/.env`.
+
 ## Tests
 
 ```sh

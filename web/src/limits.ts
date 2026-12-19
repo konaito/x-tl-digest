@@ -23,3 +23,15 @@ export function keywordPage(raw: string | undefined): number {
   if (raw === undefined || !Number.isInteger(value) || value < 1) return 1;
   return Math.min(value, KEYWORD_PAGE_MAX);
 }
+
+export const PUSH_SUBSCRIPTIONS_MAX = 500;
+export const PUSH_BODY_MAX_BYTES = 4096;
+export const PUSH_ENDPOINT_MAX_LENGTH = 2048;
+export const PUSH_FRESH_HOURS = 6;
+export const PUSH_FUTURE_MINUTES = 10;
+export const PUSH_TTL_SECONDS = PUSH_FRESH_HOURS * 60 * 60;
+export const PUSH_CONCURRENCY = 6;
+export const PUSH_TIMEOUT_MS = 5000;
+export const PUSH_HEADLINES = 3;
+export const PUSH_HEADLINE_MAX_LENGTH = 60;
+export const PUSH_TITLE_MAX_LENGTH = 80;

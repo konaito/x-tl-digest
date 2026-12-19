@@ -45,6 +45,11 @@ export function Layout({ title, description, page, lang = "ja", alternates = [],
         <meta property="og:description" content={description} />
         <meta property="og:type" content={page === "issue" ? "article" : "website"} />
         <meta name="theme-color" content="#ffffff" />
+        <meta name="apple-mobile-web-app-title" content={SITE.name} />
+        <link rel="manifest" href="/manifest.webmanifest" />
+        <link rel="icon" href="/favicon.ico" sizes="48x48" />
+        <link rel="icon" href="/favicon.svg" sizes="any" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" />
         <link rel="stylesheet" href="/style.css" />
         <link rel="alternate" type="application/atom+xml" title={SITE.name} href="/feed.xml" />
         {alternates.map((a) => (
@@ -496,6 +501,16 @@ export function FrontPage({ issues, keywords }: { issues: Issue[]; keywords: Key
             ) : (
               <p class="side-text">まだ語がありません。</p>
             )}
+          </section>
+          <section class="side-block" data-role="push" data-push-state="loading">
+            <h2 class="side-title">新しい号の通知</h2>
+            <p class="side-text" data-role="push-note">
+              新しい号が載ったときに、この端末へ通知を送ります。
+            </p>
+            <button class="push-toggle" type="button" data-role="push-toggle" disabled>
+              通知を受け取る
+            </button>
+            <script type="module" src="/push.js"></script>
           </section>
         </aside>
       </div>

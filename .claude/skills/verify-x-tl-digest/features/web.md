@@ -11,12 +11,15 @@
 - ヘッダーの `[data-role=site-nav]` に `a[data-nav-item=front]`（`/`）、`a[data-nav-item=archive]`（`/archive`）、`a[data-nav-item=keywords]`（`/keywords`）があり、フッターのバックナンバーは `/archive` を指す。
 - `web-search`: `GET /search?q=<語>`。トピックの見出し、要約、所感を、大文字と小文字を区別せずに探す。投稿の本文は探さない。`[data-role=search-results][data-count]` はヒットした号の数で、号ごとの `section[data-issue-id]` の中に `li[data-topic]` が出る。1文字と101文字以上は 400 で、`q` が無いときは 200 になる。
 - `web-exports`: `/issues/<id>.json`（application/json。どのトピックにも `keywords` が付き、語が無ければ `[]`）、`/issues/<id>.md`（text/markdown）、`/feed.xml`（application/atom+xml、最新20号）、`/llms.txt`（text/plain。`/archive`、`/keywords`、`/api/keywords` の URL も出る）、`GET /api/issues`（JSON の一覧。`?before=<id>&limit=<1〜100>`、続きは `next`）。
+- `web-pwa`: トップの head に `link[rel=manifest]`（`/manifest.webmanifest`）がある。manifest は `application/manifest+json` で、name は `x-tl-digest`、start_url は `/`、display は `standalone` である。icons には purpose any の 192x192 と 512x512、purpose maskable の512がある。`/apple-touch-icon-180x180.png`、`/favicon.ico`、`/sw.js` も出す。トップの `push.js` は `/sw.js` を scope `/` で登録する。sw.js は fetch のハンドラを持たず、ページを cache しない。
+- `web-push`: トップの右の列に通知の欄 `section[data-role=push][data-push-state]` があり、中に `button[data-role=push-toggle]` がある。サーバーが返す HTML では `data-push-state=loading` で、ボタンは disabled である。push.js が動くと、状態は unsupported、ios-install、unavailable、off、on、denied、busy、error のどれかになる。通知の口は3つある。`GET /api/push/key` は `{"ok":true,"publicKey"}` を返し、鍵が無ければ 503 になる。`POST /api/push/subscriptions` は新しい購読で 201、同じ endpoint で 200 を返す。形の誤り（endpoint が https でない、ホストが push のサービスでない、p256dh が65バイトでない、auth が16バイトでない）は 400 になる。4096バイトを超えると 413、500件の上限か鍵が無いと 503 になる。`DELETE /api/push/subscriptions` は `{"ok":true,"deleted":true|false}` を返す。通知を送るのは、`POST /api/issues` で初めて載った号で、sent_at が今から6時間以内（10分先まで許す）のときだけである。中身は `{"title","body","url","tag"}` で、aes128gcm で暗号化し、TTL は21600である。404 と 410 を返した購読は送った後に消す。
 - `web-ingest`: `POST /api/issues`。`Authorization: Bearer <token>` が要り、本文は Issue 1件（`web/src/issue.ts` の `IssueSchema`）。新しい号は 201、同じ id の上書きは 200、形の誤りは 400、token なしと違う token は 401 になる。id は `sent_at` を日本時間にした `YYYY-MM-DD-HHMM` でなければ 400 になる。`topics[].keywords` は任意で、配列でなければ 400 になる。配列の中の文字列でないもの、trim 後に0字か41字以上の語、照合キーが前の語と重なる語、6語目以降は捨てて受け取り、応答に `keywords_dropped`（捨てた数）が付く。上書きでは、その号の語が入れ替わる。
 
 ## How to get to it (user POV)
 
 - 人は https://news.konaito.com を開き、トップで最新2号を読む。ヘッダーからバックナンバーとキーワード索引へ移り、ヘッダーの検索欄で探す。トピックの語を押すと、その語のトピックの一覧が開く。
-- 送信の側は `POST https://news.konaito.com/api/issues` に号を送る。
+- 人はトップの「新しい号の通知」のボタンで通知を受け取る。ブラウザが通知の許可を聞き、許可すると購読が `/api/push/subscriptions` に送られる。iPhone と iPad では、ホーム画面に追加したアイコンから開いたときだけ受け取れる。
+- 送信の側は `POST https://news.konaito.com/api/issues` に号を送る。新しい号なら、Worker が購読ごとに通知を送る。
 - 手元では `cd web && bunx void db migrate && bunx vite` で 5317 に立つ。この地図では、親の作業の邪魔をしないよう、5317 と `web/.void` は使わない。
 
 ## Driving it with verify.py
@@ -37,6 +40,9 @@ Preconditions:
 - **ページ送りを見る。** 41号にしたときの `/archive` の `older-page`（`/archive?before=<id>`）と2ページ目、feed が20件で切れることを見る。`/?before=<id>` と `/?before=bad` は、リダイレクトを追わずに 301 と Location を見る。ページ送り用の38号には1号5語の語が入っていて、196語になる。トップの top-keywords が20語で切れること、`/api/keywords` の既定と `limit=abc` が100語、`limit=0` が1語、`limit=1000` が196語全部になることを見る。
 - **整えて受け取る語を見る。** いちばん古い id の号 D を送る。keywords が文字列と object の POST は 400 で、号が作られない。D は、文字列でない語、空の語、41字の語、照合キーの重なり、7語、前後の空白と40字の語を1トピックに1種類ずつ持つ。201 の応答の `keywords_dropped` が7で、`.json` の keywords が整えた後の配列であることを見る。`/api/keywords?limit=500` に捨てた語が無く、残した語が1件ずつあることも見る。
 - **スクショを見る。** `screenshots/` の `front`、`archive`、`keywords`、`keyword`（`/keywords?k=Node.js`）、`issue-latest` を、幅390と1280で開く（`front-390.png` のような名前）。
+- **通知の口を見る。** 号を送る前に、`GET /api/push/key` が 200 で、publicKey が台本の作った鍵と同じことを見る。購読の 400（endpoint が http、ホストが違う、p256dh が64バイト、auth が15バイト、JSON でない）と 413 を見る。同じ購読の 201 と 200、解除の deleted の true と false、http の endpoint の解除の 400 も見る。そのあと、受け口に購読5件を登録する。返す状態コードは 201（すぐ返すものと3秒遅らせるもの）、410、404、500 である。
+- **PWA を見る。** トップの head の manifest の link、通知の欄（loading と disabled）、manifest の name、start_url、display、icons、アイコンと `/sw.js` の状態コードと content-type を見る。headless のブラウザでトップを開き、`navigator.serviceWorker.getRegistration('/')` の scope、scriptURL、active.state（activated）と、`data-push-state` が loading から取り決めの値に変わることを見る。headless では通知の許可も本物の購読もできないので、ボタンは押さない。2026-12-20 の1回では `off` になった（Notification.permission は default）。
+- **通知が届くことを見る。** いちばん最後に、sent_at が今の号を送る。それまでに送った古い sent_at の号（A、B、C、B の上書き、ページ送りの38号、D）では、受け口に何も届かないことを先に見る。今の号では、購読5件に1通ずつ届き、ほかの endpoint に届かないことを見る。復号した title、body（先頭3件の見出しを改行でつないだもの）、url、tag と、VAPID の署名、aud（endpoint の origin）、sub（Worker の origin）、exp、Content-Encoding、TTL を見る。応答の時間は `summary.json` の `push_fresh_post` に残り、3秒遅らせた購読より短いことを判定する。同じ号の載せ直しは 200 で、5秒待っても新しく届かないことを見る。最後に5件を DELETE し、410 と 404 の購読が消え（deleted が false）、201 と 500 の購読が残る（deleted が true）ことを見る。
 
 本番（`web-prod`）:
 
@@ -45,6 +51,7 @@ Preconditions:
 - **トップとバックナンバーを見る。** `/` の section が `/api/issues` の先頭2号で、各 section の `data-topic-count` と article が `.json` のトピックの数と合い、posts と sources が無いことを見る。`/archive` に以前の `/` の一覧の判定を当て、`/?before=<最新の id>` が 301 で `/archive?before=<最新の id>` に移ることを見る。
 - **キーワードを見る。** `/keywords` が 200 で `data-page=keywords` になり、語の並びと href の形が取り決めどおりであることを見る。`/api/keywords?limit=5` の形と、5語以下であることを見る。本番の語の数は決まらないので、件数の値は比べない。
 - **スクショを見る。** `front`、`archive`、`keywords`、`issue-latest` を幅390と1280で撮る。
+- **PWA と通知の口を見る。** manifest、アイコン、`/sw.js`、トップの head の manifest の link、通知の欄を手元と同じ判定で見る。headless のブラウザで service worker の登録も見る。`GET /api/push/key` は 200 か 503 を受け、状態コードを `summary.json` の `push_key_status` に残す。200 なら publicKey が65バイトの非圧縮の点であることを見る。`POST /api/push/subscriptions` には本文 `{}` だけを送る。key が 200 なら 400、それ以外なら 503 を期待する。正しい形の購読は送らない。登録の無い endpoint を `DELETE` し、200 と `deleted: false` を見る。形の検査を通った後に D1 の `push_subscriptions` を引くので、デプロイでマイグレーションが当たったかが分かる。行は作らない。
 - **401 を見る。** token なしと違う token の `POST /api/issues` が 401 になることを見る。本文は `{}` なので、認証が誤って通っても 400 で終わり、号は作られない。`/api/state` の7口も、token なしと実行ごとの乱数で 401 になることを見る。本文は `{}` で、token の確認は D1 より前なので、本番の受け口の表には届かない。
 
 ## Gotchas
@@ -65,3 +72,11 @@ Preconditions:
 - `/?before=` の 301 は、リダイレクトを追わない opener で受けて、Location を base に足した path と query で比べる。本番の Location は相対（`/archive?before=<id>`）である。
 - web-prod は、本番が新しい構造にデプロイされる前に流すと、トップ、`/archive`、キーワード、site-nav、フッター、404 の戻り先、llms.txt の新しい URL の項目が FAIL になる。期待値を曲げて通さない。
 - 途中で例外が出た回は「台本が例外なく最後まで走った」が FAIL になり、traceback が `summary.json` の `failures` に残る。
+- 通知の受け口（`scripts/push_receiver.ts`）は bun の1プロセスである。写しの `tests/webpush.ts` を import し、VAPID の鍵と購読の鍵を作り、届いた通知を復号する。Worker は `PUSH_TEST_RECEIVER` がある間、暗号化をもとの endpoint で行い、送り先だけを受け口に替え、`x-push-endpoint` にもとの endpoint を付ける。受け口はこのヘッダーで購読を見分け、endpoint ごとに決めた状態コードを返す。知らない endpoint は 400 を返して記録だけする。
+- 購読の endpoint は、取り決めの push のホスト（fcm.googleapis.com、updates.push.services.mozilla.com、web.push.apple.com、*.notify.windows.com）に、`xtl-verify-<実行ごとの乱数>` を含む作り物のパスを付けたものである。Worker が `PUSH_TEST_RECEIVER` を読まずに本物のサービスへ送っても、その endpoint の購読は無い。
+- 受け口は1通を、決めた遅れの後、応答を返す直前に `push-deliveries.jsonl` に書く。全通の行が出た時点で、Worker の送る処理はほぼ終わっている。購読を消す処理はその後に走るので、DELETE で確かめる前に数秒待つ。DELETE はその行を消すので、1回しか確かめられない。
+- 手元の VAPID の sub は `http://127.0.0.1:<port>` になる。Worker が要求の origin を sub にするためである。本物の Apple の push は https か mailto の sub しか受けないが、手元の受け口は sub を比べるだけである。
+- 鍵が無いときの 503（`/api/push/key` と購読）は手元では見ない。鍵を入れずに vite を立て直す必要があるためである。口の 503 そのものは、bun の試験（`web/tests/push.test.ts`）も見ていない。bun の試験が見るのは、鍵が無いと `pushConfig` が設定を返さないことと、通知を送らないことである。500件の上限、6時間と10分の境目も、台本では見ずに bun の試験が見る。本番の鍵を入れる前の `web-prod` は、`/api/push/key` の 503 を見る機会になる。
+- `/api/push/key` の応答には公開鍵が入る。`responses/` に残す本文では、手元の鍵を `<VAPID_PUBLIC_KEY>` と `<VAPID_PRIVATE_KEY>` に置き換える。片付けの後、証拠のどのファイルにも token と2つの鍵が残っていないことを判定する。本番の公開鍵は誰でも読める値なので、置き換えない。
+- 本番の `POST /api/push/subscriptions` は、鍵の有無を形より先に見る。鍵が無い間は本文 `{}` でも 503 になる。判定は `/api/push/key` の状態コードに合わせて 400 か 503 を期待する。
+- 他の回が走っているかは、`pgrep -f 'verify\.py run (web|state)-local'` で pid を取り、`ps -o comm= -p <pid>` が python のものだけを見る。`pgrep -fl verify_web.py` は使わない。`verify_web.py` は import されるだけでコマンドラインに出ず、依頼文にこの語を含む claude のプロセスに当たる。
