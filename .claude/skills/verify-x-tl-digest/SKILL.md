@@ -93,8 +93,9 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-previe
 uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-preview --backfill
 ```
 
-- `web-preview`: トップの見た目を、本番の公開済みの号で確かめる。`web-local` と同じ手順で `web/` の写しを手元の D1 と vite で立て、本番の `/api/issues` と各号の `.json` を GET して（最大200号）、写しに古い順で POST する。本番には GET だけを送る。トップの全トピックが1回ずつ出ることを見て、幅390と1280で、先頭、全体（`--full`）、語の欄の `#w1` と `#w3`、そのほかの欄を撮る。サムネの img の読めた数と読めなかった数を `summary.json` の `thumb_states` に残す。最後に前面のアプリが変わっていないことを見る。
-- `--backfill` を付けると、POST の後に写しの `POST /api/source-images/backfill` を remaining が0になるまで（最大40回）呼び、手元からソースのページの og:image を本物のサイトに取りに行く。サムネつきで撮るときに使う。取れる率は Cloudflare から取る本番と違う。
+- `web-preview`: トップの見た目を、本番の公開済みの号で確かめる。`web-local` と同じ手順で `web/` の写しを手元の D1 と vite で立て、本番の `/api/issues` と各号の `.json` を GET して（最大200号）、写しに古い順で POST する。本番には GET だけを送る。トップの全トピックが1回ずつ出ることを見て、幅390と1280で、先頭、全体（`--full`）、語の欄の `#w1` と `#w3`、そのほかの欄を撮る。X の投稿の画像の帯がある語の欄があれば、それも撮る。サムネの img の読めた数と読めなかった数、通知の欄と語の欄の縦の位置を `summary.json` の `thumb_states` に残し、両幅で通知の欄が語の欄より上にあることを見る。最後に前面のアプリが変わっていないことを見る。
+- 公開済みの号に投稿の画像が1枚も無いときだけ、最新の号の先頭3トピックの投稿に、X の開発者向け文書の例の画像（`pbs.twimg.com/media/DOhM30VVwAEpIHq`）を足してから POST する。足したトピックは `summary.json` の `stand_in_post_images` に残る。撮った画像に写る X の画像は、その投稿の画像ではない。
+- `--backfill` を付けると、POST の後に写しの `POST /api/source-images/backfill` を remaining が0になるまで（最大40回）呼び、手元からソースのページの og:image を本物のサイトに取りに行く。サムネつきで撮るときに使う。取れる率は Cloudflare から取る本番と違う。埋め戻しの後の source_images の status ごとの行数を `summary.json` の `source_images` に残す。
 - 2026-12-20 に1回流したとき、61号と386トピックで27項目が PASS し、`--full` の画像は高さが約39000px になった。
 
 ```sh

@@ -11,8 +11,8 @@ export const OG_SOURCES_PER_ISSUE = 12;
 export const OG_CONCURRENCY = 4;
 export const OG_BACKFILL_SOURCES = 20;
 export const OG_BACKFILL_ISSUES = 200;
-export const OG_LOOKUP_MAX = 1000;
-export const OG_LOOKUP_CHUNK = 100;
+export const OG_ERROR_ATTEMPTS = 3;
+export const OG_ERROR_RETRY_AFTER_MS = 60 * 60 * 1000;
 
 export type SourceFetch = (url: string, init: RequestInit) => Promise<Response>;
 export type OgStatus = "ok" | "none" | "error";
@@ -295,62 +295,51 @@ export function queueSourceImages(issue: Issue, fetcher: SourceFetch): boolean {
 const OPEN_SOURCES = `
   WITH recent AS MATERIALIZED (SELECT id, body FROM issues ORDER BY id DESC LIMIT ?1),
   listed AS MATERIALIZED (
-    SELECT r.id AS issue_id, t.key AS topic, s.key AS pos, s.value AS url, si.status AS status
+    SELECT r.id AS issue_id, t.key AS topic, s.key AS pos, s.value AS url, si.status AS status,
+      (si.status IS NULL OR (si.status = 'error' AND si.attempts < ?4 AND si.checked_at < ?5)) AS due
     FROM recent r, json_each(r.body, '$.topics') t, json_each(t.value, '$.sources') s
     LEFT JOIN source_images si ON si.url = s.value
     WHERE s.key < ?2
   ),
   open AS MATERIALIZED (
     SELECT issue_id, topic FROM listed GROUP BY issue_id, topic
-    HAVING SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) = 0 AND SUM(CASE WHEN status IS NULL THEN 1 ELSE 0 END) > 0
+    HAVING SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) = 0 AND SUM(due) > 0
   )`;
 
-type OpenRow = { issue_id: string; topic: number; pos: number; url: string; status: OgStatus | null };
+type OpenRow = { issue_id: string; topic: number; pos: number; url: string; status: OgStatus | null; due: number };
 
-export async function backfillSourceImages(fetcher: SourceFetch = fetch, limit = OG_BACKFILL_SOURCES): Promise<BackfillReport> {
+export async function backfillSourceImages(
+  fetcher: SourceFetch = fetch,
+  limit = OG_BACKFILL_SOURCES,
+  now = new Date(),
+): Promise<BackfillReport> {
   const c = d1();
+  const retryBefore = new Date(now.getTime() - OG_ERROR_RETRY_AFTER_MS).toISOString();
   const { results: rows } = await c
     .prepare(
       `${OPEN_SOURCES}
-       SELECT l.issue_id, l.topic, l.pos, l.url, l.status FROM listed l JOIN open o ON o.issue_id = l.issue_id AND o.topic = l.topic
+       SELECT l.issue_id, l.topic, l.pos, l.url, l.status, l.due FROM listed l JOIN open o ON o.issue_id = l.issue_id AND o.topic = l.topic
        ORDER BY l.issue_id DESC, l.topic, l.pos LIMIT ?3`,
     )
-    .bind(OG_BACKFILL_ISSUES, OG_SOURCES_PER_TOPIC, limit * OG_SOURCES_PER_TOPIC)
+    .bind(OG_BACKFILL_ISSUES, OG_SOURCES_PER_TOPIC, limit * OG_SOURCES_PER_TOPIC, OG_ERROR_ATTEMPTS, retryBefore)
     .all<OpenRow>();
   const topics = new Map<string, TopicSources>();
   const known = new Map<string, OgStatus>();
   for (const row of rows) {
     const key = `${row.issue_id}#${row.topic}`;
     topics.set(key, [...(topics.get(key) ?? []), row.url]);
-    if (row.status !== null) known.set(row.url, row.status);
+    if (row.status !== null && !row.due) known.set(row.url, row.status);
   }
   const results = await runTopics([...topics.values()], known, limit, fetcher);
   const [, counted] = await c.batch<{ remaining: number }>([
-    upsertStatement(results, new Date().toISOString()),
+    upsertStatement(results, now.toISOString()),
     c
       .prepare(
         `${OPEN_SOURCES}
          SELECT COUNT(DISTINCT l.url) AS remaining FROM listed l JOIN open o ON o.issue_id = l.issue_id AND o.topic = l.topic
-         WHERE l.status IS NULL`,
+         WHERE l.due`,
       )
-      .bind(OG_BACKFILL_ISSUES, OG_SOURCES_PER_TOPIC),
+      .bind(OG_BACKFILL_ISSUES, OG_SOURCES_PER_TOPIC, null, OG_ERROR_ATTEMPTS, retryBefore),
   ]);
   return { ...reportOf(results), remaining: Number(counted.results[0]?.remaining ?? 0) };
-}
-
-export async function imagesForSources(urls: string[]): Promise<Map<string, string>> {
-  const unique = [...new Set(urls)].slice(0, OG_LOOKUP_MAX);
-  if (unique.length === 0) return new Map();
-  const c = d1();
-  const chunks: string[][] = [];
-  for (let i = 0; i < unique.length; i += OG_LOOKUP_CHUNK) chunks.push(unique.slice(i, i + OG_LOOKUP_CHUNK));
-  const results = await c.batch<{ url: string; image_url: string | null; status: OgStatus }>(
-    chunks.map((chunk) =>
-      c
-        .prepare("SELECT url, image_url, status FROM source_images WHERE url IN (SELECT value FROM json_each(?1)) LIMIT ?2")
-        .bind(JSON.stringify(chunk), chunk.length),
-    ),
-  );
-  const rows = results.flatMap((result) => result.results);
-  return new Map(rows.flatMap((row) => (row.status === "ok" && row.image_url ? [[row.url, row.image_url] as const] : [])));
 }

@@ -3,6 +3,8 @@ import { createTestEnv, type TestEnv } from "void/testing";
 import type { Issue, Topic } from "../src/issue";
 import {
   OG_BACKFILL_SOURCES,
+  OG_ERROR_ATTEMPTS,
+  OG_ERROR_RETRY_AFTER_MS,
   OG_CONCURRENCY,
   OG_IMAGE_URL_MAX_LENGTH,
   OG_MAX_BYTES,
@@ -11,7 +13,6 @@ import {
   type SourceFetch,
   backfillSourceImages,
   fetchOgImage,
-  imagesForSources,
   saveSourceImages,
   sourceFetcher,
 } from "../src/og-image";
@@ -354,8 +355,6 @@ describe("号のソースの画像を取って置く", () => {
       { url: s("e"), image_url: null, status: "error", attempts: 1 },
       { url: s("f"), image_url: null, status: "error", attempts: 1 },
     ]);
-    const images = await t.run(() => imagesForSources([s("a"), s("b"), s("c"), s("d"), s("e"), "https://unknown.example/"]));
-    expect(Object.fromEntries(images)).toEqual({ [s("a")]: "https://img.example/a.png", [s("d")]: "https://img.example/d.png" });
   });
 
   test("source_images に行のあるソースは取り直さない", async () => {
@@ -435,6 +434,51 @@ describe("埋め戻し", () => {
     expect(calls).toHaveLength(45);
   });
 
+  test(`error の行は、前の取得から1時間たっていれば、合わせて ${OG_ERROR_ATTEMPTS} 回まで取り直す`, async () => {
+    const s = (path: string) => `https://retry.example/${path}`;
+    await t.run(() => upsertIssue(issueWith([topic([s("old")]), topic([s("spent")]), topic([s("fresh")]), topic([s("none")])])));
+    const start = new Date("2026-12-20T00:00:00Z");
+    const at = (ms: number) => new Date(start.getTime() + ms).toISOString();
+    const rows = [
+      [s("old"), "error", 1, at(-OG_ERROR_RETRY_AFTER_MS - 1)],
+      [s("spent"), "error", OG_ERROR_ATTEMPTS, at(-OG_ERROR_RETRY_AFTER_MS - 1)],
+      [s("fresh"), "error", 1, at(-60_000)],
+      [s("none"), "none", 1, at(-OG_ERROR_RETRY_AFTER_MS - 1)],
+    ];
+    await (t.env.DB as D1Database)
+      .prepare(
+        `INSERT INTO source_images (url, image_url, status, attempts, checked_at)
+         SELECT json_extract(value, '$[0]'), NULL, json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?1)`,
+      )
+      .bind(JSON.stringify(rows))
+      .run();
+    const { fetch, calls } = site({ [s("old")]: html("", { status: 429 }) });
+
+    const first = await t.run(() => backfillSourceImages(fetch, OG_BACKFILL_SOURCES, start));
+    expect(calls.map((c) => c.url)).toEqual([s("old")]);
+    expect(first).toMatchObject({ processed: 1, error_count: 1, remaining: 0 });
+    expect(await t.run(() => backfillSourceImages(fetch, OG_BACKFILL_SOURCES, new Date(start.getTime() + 60_000)))).toMatchObject({ processed: 0 });
+
+    const later = new Date(start.getTime() + OG_ERROR_RETRY_AFTER_MS + 1);
+    const second = await t.run(() => backfillSourceImages(fetch, OG_BACKFILL_SOURCES, later));
+    expect(second.processed).toBe(2);
+    expect(calls.map((c) => c.url).sort()).toEqual([s("fresh"), s("old"), s("old")]);
+
+    const after = new Date(later.getTime() + OG_ERROR_RETRY_AFTER_MS + 1);
+    const third = await t.run(() => backfillSourceImages(fetch, OG_BACKFILL_SOURCES, after));
+    expect(third).toMatchObject({ processed: 1, remaining: 0 });
+    expect(calls.map((c) => c.url).filter((url) => url === s("old"))).toHaveLength(OG_ERROR_ATTEMPTS - 1);
+    const { results } = await (t.env.DB as D1Database)
+      .prepare("SELECT url, attempts FROM source_images ORDER BY url")
+      .all<{ url: string; attempts: number }>();
+    expect(Object.fromEntries(results.map((r) => [r.url, r.attempts]))).toEqual({
+      [s("fresh")]: 3,
+      [s("none")]: 1,
+      [s("old")]: OG_ERROR_ATTEMPTS,
+      [s("spent")]: OG_ERROR_ATTEMPTS,
+    });
+  });
+
   test(`1回の呼び出しで取るのは既定で ${OG_BACKFILL_SOURCES} 件まで`, async () => {
     const urls = Array.from({ length: 30 }, (_, i) => `https://site${i}.example/p`);
     await t.run(() => upsertIssue(issueWith(urls.map((url) => topic([url])))));
@@ -449,24 +493,5 @@ describe("埋め戻し", () => {
       remaining: 30 - OG_BACKFILL_SOURCES,
     });
     expect(calls).toHaveLength(OG_BACKFILL_SOURCES);
-  });
-});
-
-describe("画面から画像の URL を引く", () => {
-  test("status が ok の行だけを、渡した URL ごとに返す。100件を超えても分けて読む", async () => {
-    const urls = Array.from({ length: 250 }, (_, i) => `https://site${i}.example/p`);
-    const values = urls.map((url, i) => [url, i % 5 === 0 ? null : `https://img.example/${i}.png`, i % 5 === 0 ? "none" : "ok"]);
-    await (t.env.DB as D1Database)
-      .prepare(
-        `INSERT INTO source_images (url, image_url, status, attempts, checked_at)
-         SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), 1, '2026-12-20T00:00:00Z' FROM json_each(?1)`,
-      )
-      .bind(JSON.stringify(values))
-      .run();
-    const images = await t.run(() => imagesForSources([...urls, urls[1], "https://unknown.example/"]));
-    expect(images.size).toBe(200);
-    expect(images.get(urls[1])).toBe("https://img.example/1.png");
-    expect(images.has(urls[0])).toBe(false);
-    expect((await t.run(() => imagesForSources([]))).size).toBe(0);
   });
 });
