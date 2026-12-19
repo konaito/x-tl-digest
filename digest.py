@@ -808,7 +808,8 @@ PENDING_DIR = ROOT / "data" / "pending_mail"
 def save_pending_email(mail_cfg: dict, email: tuple[str, str, str]) -> Path:
     """送れなかったメールを保存する。次回実行時に resend_pending_emails が再送する。"""
     PENDING_DIR.mkdir(parents=True, exist_ok=True)
-    path = PENDING_DIR / f"{datetime.now(TZ):%Y%m%d-%H%M%S}.json"
+    # 名前は resend_pending_emails が古い順に並べる鍵なので、timezone の設定で変えない。
+    path = PENDING_DIR / f"{datetime.now(JST):%Y%m%d-%H%M%S}.json"
     path.write_text(json.dumps(
         {"subject": email[0], "body_text": email[1], "body_html": email[2], "mail_cfg": mail_cfg},
         ensure_ascii=False,

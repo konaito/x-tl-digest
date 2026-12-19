@@ -82,7 +82,7 @@ def test_english_warnings(env, claude, monkeypatch):
             "Fetching the timeline failed: 401 Unauthorized"
         ],
         "no_trends_with_fetch_error": ["[x-tl-digest] Fetching the timeline failed: 401 Unauthorized"],
-        "mail_failed": ["[x-tl-digest] Sending the email failed: mail api down. Saved to pending (20261218-200000.json)"],
+        "mail_failed": ["[x-tl-digest] Sending the email failed: mail api down. Saved to pending (20261219-100000.json)"],
         "lock_timeout": ["[x-tl-digest] Another run did not finish within 0 seconds, so this run did nothing"],
     }
 
