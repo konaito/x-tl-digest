@@ -1,10 +1,12 @@
 export type SourceLabel = { host: string; path: string };
 
-function decodePath(path: string): string {
+const TRACKING_PARAM = /^(utm_.+|fbclid|gclid)$/;
+
+function decode(text: string): string {
   try {
-    return decodeURIComponent(path);
+    return decodeURIComponent(text);
   } catch {
-    return path;
+    return text;
   }
 }
 
@@ -15,6 +17,10 @@ export function sourceLabel(value: string): SourceLabel {
   } catch {
     return { host: value, path: "" };
   }
-  const path = decodePath(url.pathname).replace(/\/+$/, "");
+  const params = new URLSearchParams(url.search);
+  for (const key of [...params.keys()]) if (TRACKING_PARAM.test(key)) params.delete(key);
+  const query = params.toString();
+  const pathname = decode(url.pathname);
+  const path = query ? `${pathname}?${decode(query)}` : pathname.replace(/\/+$/, "");
   return { host: url.hostname.replace(/^www\./, ""), path };
 }
