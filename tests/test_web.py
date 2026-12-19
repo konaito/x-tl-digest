@@ -282,9 +282,12 @@ def test_transient_errors_retry_with_growing_delays(monkeypatch):
 # --- post_issue（urlopen の段） ---
 
 
+OK_BODY = b'{"ok":true,"id":"x","created":true}'
+
+
 class Response:
-    def __init__(self, status):
-        self.status = status
+    def __init__(self, status, body=OK_BODY):
+        self.status, self.body = status, body
 
     def __enter__(self):
         return self
@@ -292,16 +295,22 @@ class Response:
     def __exit__(self, *args):
         return False
 
+    def read(self):
+        return self.body
+
 
 def fake_urlopen(sent, outcomes):
+    """outcomes の先頭から、status（int）か (status, 本文) か例外を使う。"""
+
     def urlopen(req, timeout):
         sent.append(req)
         outcome = outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
-        if outcome >= 400:
-            raise urllib.error.HTTPError(req.full_url, outcome, "err", {}, io.BytesIO(b'{"ok":false}'))
-        return Response(outcome)
+        status, body = outcome if isinstance(outcome, tuple) else (outcome, OK_BODY)
+        if status >= 400:
+            raise urllib.error.HTTPError(req.full_url, status, "err", {}, io.BytesIO(b'{"ok":false}'))
+        return Response(status, body)
 
     return urlopen
 
@@ -330,6 +339,9 @@ def test_post_issue_sends_the_agreed_request(monkeypatch):
     ([408, 429, 503], 3, 503),
     ([urllib.error.URLError("refused")] * 3, 3, None),
     ([TimeoutError("timed out")] * 3, 3, None),
+    ([(200, b"<!DOCTYPE html><html>a page reached by a redirect</html>")], 1, 200),
+    ([(200, b'{"ok":false,"error":"no"}')], 1, 200),
+    ([(201, b"")], 1, 201),
 ])
 def test_send_issue_retries_only_transient_errors(monkeypatch, outcomes, tries, status):
     sent = []

@@ -22,7 +22,7 @@ Preconditions:
 - `verify.py doctor` が終了コード0。
 - `claude` がログイン済み。
 
-- **送信の回を動かす。** `uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run ja-old-config` を実行する。終了コード0で、10項目が全部 PASS になる。
+- **送信の回を動かす。** `uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run ja-old-config` を実行する。終了コード0で、11項目が全部 PASS になる。
 - **見出しを見る。** `summary.json` の `header` が `**XおすすめTLの技術トレンド** MM/DD HH:MM` で始まり、2行目が `取得 0回・0件（新規 0件）→ 判定通過 4件 → Nトピック` になる。
 - **embed を見る。** `discord.json` の各 embed の `fields` の `name` が `主要ツイート`、ソースがあれば `NotebookLM用ソース` になる。`description` に `**AIの所感**` が入る。
 - **メールを見る。** `mail.html` の h1 が `XおすすめTLの技術トレンド` で、`summary.json` の `subject_log` の件名が `XおすすめTLの技術トレンド MM/DD HH:MM（Nトピック）` になる。

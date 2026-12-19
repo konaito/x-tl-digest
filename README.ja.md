@@ -141,7 +141,7 @@ macOS 以外では、URL を `X_TL_DIGEST_MAIL_URL` に、token を `X_TL_DIGEST
 
 ### Web 版にも載せるとき
 
-送信の回は、Discord とメールを送った後に、送った号を Web 版の受け取り API に載せられる。`POST <endpoint>` に `Authorization: Bearer <token>` を付け、号を1件の JSON で送る。成功は 200 か 201 で、同じ `id` の号は上書きされる。
+送信の回は、Discord とメールを送った後に、送った号を Web 版の受け取り API に載せられる。`POST <endpoint>` に `Authorization: Bearer <token>` を付け、号を1件の JSON で送る。載ったとみなすのは、200 か 201 で、本文の JSON の `ok` が `true` の応答だけである。同じ `id` の号は上書きされる。
 
 号の JSON は `id`、`sent_at`、`subject`、`title`、`stats`、`language`、`source`、`topics` を持つ。`source` は `"digest"` になる。`id` は送った時刻を日本時間にした `YYYY-MM-DD-HHMM` で、`timezone` の設定では変わらない。`topics` は Discord とメールと同じトピックで、見出し、要約、所感、主要ツイート、ソースを持つ。
 

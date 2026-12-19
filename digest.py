@@ -894,14 +894,19 @@ def post_issue(endpoint: str, token: str, issue: dict) -> int:
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as res:
-            status = res.status
+            status, raw = res.status, res.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")
         raise WebError(f"Web版の API が HTTP {e.code}: {one_line(body, 200)}", e.code) from None
     except OSError as e:
         raise WebError(f"Web版の API に接続できない: {getattr(e, 'reason', e)}", None) from None
-    if status not in (200, 201):
-        raise WebError(f"Web版の API が HTTP {status} を返した", status)
+    # urllib は 301〜303 を受けた POST を GET で追い直すので、status だけでは載ったと言えない。
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if status not in (200, 201) or not isinstance(data, dict) or data.get("ok") is not True:
+        raise WebError(f"Web版の API が HTTP {status} で載せたと返さなかった: {one_line(raw, 200)}", status)
     return status
 
 

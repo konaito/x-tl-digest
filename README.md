@@ -143,7 +143,7 @@ Then set `enabled = true` and `to` under `[mail]` in `config.toml`. Set `to` to 
 
 ### Posting to the web archive
 
-After Discord and email, a send run can post the digest it sent to a web archive's receiving API. It sends `POST <endpoint>` with `Authorization: Bearer <token>` and one digest as a JSON body. A 200 or 201 counts as posted, and a digest with the same `id` replaces the earlier one.
+After Discord and email, a send run can post the digest it sent to a web archive's receiving API. It sends `POST <endpoint>` with `Authorization: Bearer <token>` and one digest as a JSON body. Only a 200 or 201 whose JSON body has `ok: true` counts as posted. A digest with the same `id` replaces the earlier one.
 
 The JSON has `id`, `sent_at`, `subject`, `title`, `stats`, `language`, `source`, and `topics`. `source` is `"digest"`. `id` is the send time in Japan time as `YYYY-MM-DD-HHMM`, whatever `timezone` is set to. `topics` are the same topics as in Discord and the email, each with its headline, summary, take, key posts, and sources.
 
