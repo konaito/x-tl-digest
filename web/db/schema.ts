@@ -17,6 +17,18 @@ export const issues = sqliteTable("issues", {
   updatedAt: text("updated_at").notNull(),
 });
 
+// 号のトピックごとの語。号の upsert と同じ batch で、その号の行を消してから入れ直す。topic は号のページの #tN の N
+export const topicKeywords = sqliteTable(
+  "topic_keywords",
+  {
+    issueId: text("issue_id").notNull(),
+    topic: integer("topic").notNull(),
+    keyword: text("keyword").notNull(),
+    key: text("key").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.issueId, t.topic, t.key] }), index("topic_keywords_key_issue_idx").on(t.key, t.issueId)],
+);
+
 export const stateTweets = sqliteTable(
   "state_tweets",
   {

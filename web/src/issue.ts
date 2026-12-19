@@ -28,6 +28,7 @@ const TopicSchema = z.object({
   take: z.string().max(5000),
   posts: z.array(PostSchema).max(50),
   sources: z.array(httpUrl).max(50),
+  keywords: z.array(z.unknown()).optional(),
 });
 
 export const IssueSchema = z
@@ -48,9 +49,46 @@ export const IssueSchema = z
     }
   });
 
-export type Issue = z.infer<typeof IssueSchema>;
-export type Topic = Issue["topics"][number];
+type IssueInput = z.infer<typeof IssueSchema>;
+export type Topic = Omit<IssueInput["topics"][number], "keywords"> & { keywords: string[] };
+export type Issue = Omit<IssueInput, "topics"> & { topics: Topic[] };
 export type Post = Topic["posts"][number];
+
+export const KEYWORDS_PER_TOPIC = 5;
+export const KEYWORD_MAX_LENGTH = 40;
+
+export function keywordKey(keyword: string): string {
+  return keyword.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
+}
+
+export function cleanKeywords(raw: unknown[] | undefined): { keywords: string[]; dropped: number } {
+  const keywords: string[] = [];
+  const seen = new Set<string>();
+  for (const value of raw ?? []) {
+    if (keywords.length === KEYWORDS_PER_TOPIC) break;
+    if (typeof value !== "string") continue;
+    const keyword = value.trim();
+    const length = [...keyword].length;
+    const key = keywordKey(keyword);
+    if (length === 0 || length > KEYWORD_MAX_LENGTH || key === "" || seen.has(key)) continue;
+    seen.add(key);
+    keywords.push(keyword);
+  }
+  return { keywords, dropped: (raw?.length ?? 0) - keywords.length };
+}
+
+type StoredTopic = Omit<Topic, "keywords"> & { keywords?: unknown };
+
+export function issueFromBody(body: string): Issue {
+  const stored = JSON.parse(body) as Omit<Issue, "topics"> & { topics: StoredTopic[] };
+  return {
+    ...stored,
+    topics: stored.topics.map((topic) => ({
+      ...topic,
+      keywords: Array.isArray(topic.keywords) ? topic.keywords.filter((k): k is string => typeof k === "string") : [],
+    })),
+  };
+}
 
 export function isIssueId(value: string): boolean {
   return ID_PATTERN.test(value);
@@ -76,9 +114,19 @@ export function searchTextOf(issue: Issue): string {
 
 export type ValidationProblem = { path: string; message: string };
 
-export function parseIssue(input: unknown): { ok: true; issue: Issue } | { ok: false; problems: ValidationProblem[] } {
+export function parseIssue(
+  input: unknown,
+): { ok: true; issue: Issue; keywordsDropped: number } | { ok: false; problems: ValidationProblem[] } {
   const result = IssueSchema.safeParse(input);
-  if (result.success) return { ok: true, issue: result.data };
+  if (result.success) {
+    let keywordsDropped = 0;
+    const topics = result.data.topics.map((topic) => {
+      const { keywords, dropped } = cleanKeywords(topic.keywords);
+      keywordsDropped += dropped;
+      return { ...topic, keywords };
+    });
+    return { ok: true, issue: { ...result.data, topics }, keywordsDropped };
+  }
   return {
     ok: false,
     problems: result.error.issues.map((problem) => ({ path: problem.path.join("."), message: problem.message })),

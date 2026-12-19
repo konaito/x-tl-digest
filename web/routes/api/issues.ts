@@ -48,5 +48,6 @@ export const POST = defineHandler(async (c) => {
   const parsed = parseIssue(input);
   if (!parsed.ok) return c.json({ ok: false, error: "Issue の形が取り決めと違う", problems: parsed.problems }, 400);
   const { created } = await upsertIssue(parsed.issue);
-  return c.json({ ok: true, id: parsed.issue.id, created }, created ? 201 : 200);
+  const dropped = parsed.keywordsDropped > 0 ? { keywords_dropped: parsed.keywordsDropped } : {};
+  return c.json({ ok: true, id: parsed.issue.id, created, ...dropped }, created ? 201 : 200);
 });

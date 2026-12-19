@@ -1,8 +1,8 @@
 import { issues } from "@schema";
 import { asc, db, desc, eq, gt, lt, sql } from "void/db";
-import { type Issue, searchTextOf } from "./issue";
+import { type Issue, issueFromBody, keywordKey, searchTextOf } from "./issue";
 import { SEARCH_LIMIT } from "./limits";
-import { escapeLike } from "./search";
+import { escapeLike, snippet } from "./search";
 
 export type IssueSummary = {
   id: string;
@@ -28,27 +28,62 @@ function toSummary(row: SummaryRow): IssueSummary {
   return { ...row, topicTitles: JSON.parse(row.topicTitles) as string[] };
 }
 
+type D1 = Pick<D1Database, "prepare" | "batch">;
+
+function d1(): D1 {
+  return (db as unknown as { $client: D1 }).$client;
+}
+
+const ISSUE_COLUMNS = [
+  "sent_at",
+  "subject",
+  "title",
+  "stats",
+  "language",
+  "source",
+  "topic_count",
+  "topic_titles",
+  "search_text",
+  "body",
+  "updated_at",
+] as const;
+
 export async function upsertIssue(issue: Issue): Promise<{ created: boolean }> {
   const now = new Date().toISOString();
-  const columns = {
-    sentAt: issue.sent_at,
-    subject: issue.subject,
-    title: issue.title,
-    stats: issue.stats,
-    language: issue.language,
-    source: issue.source,
-    topicCount: issue.topics.length,
-    topicTitles: JSON.stringify(issue.topics.map((t) => t.title)),
-    searchText: searchTextOf(issue),
-    body: JSON.stringify(issue),
-    updatedAt: now,
-  };
-  const [row] = await db
-    .insert(issues)
-    .values({ id: issue.id, ...columns, createdAt: now })
-    .onConflictDoUpdate({ target: issues.id, set: columns })
-    .returning({ createdAt: issues.createdAt });
-  return { created: row.createdAt === now };
+  const values = [
+    issue.sent_at,
+    issue.subject,
+    issue.title,
+    issue.stats,
+    issue.language,
+    issue.source,
+    issue.topics.length,
+    JSON.stringify(issue.topics.map((t) => t.title)),
+    searchTextOf(issue),
+    JSON.stringify(issue),
+    now,
+  ];
+  const keywordRows = issue.topics.flatMap((topic, i) => topic.keywords.map((keyword) => [i + 1, keyword, keywordKey(keyword)]));
+  const placeholders = ISSUE_COLUMNS.map((_, i) => `?${i + 2}`).join(", ");
+  const updates = ISSUE_COLUMNS.map((column) => `${column} = excluded.${column}`).join(", ");
+  const c = d1();
+  const [upserted] = await c.batch<{ created_at: string }>([
+    c
+      .prepare(
+        `INSERT INTO issues (id, ${ISSUE_COLUMNS.join(", ")}, created_at) VALUES (?1, ${placeholders}, ?${ISSUE_COLUMNS.length + 2})
+         ON CONFLICT (id) DO UPDATE SET ${updates}
+         RETURNING created_at`,
+      )
+      .bind(issue.id, ...values, now),
+    c.prepare("DELETE FROM topic_keywords WHERE issue_id = ?1").bind(issue.id),
+    c
+      .prepare(
+        `INSERT INTO topic_keywords (issue_id, topic, keyword, key)
+         SELECT ?1, json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?2)`,
+      )
+      .bind(issue.id, JSON.stringify(keywordRows)),
+  ]);
+  return { created: upserted.results[0].created_at === now };
 }
 
 export async function listIssues(before: string | undefined, limit: number): Promise<{ items: IssueSummary[]; next?: string }> {
@@ -60,7 +95,7 @@ export async function listIssues(before: string | undefined, limit: number): Pro
 
 export async function getIssue(id: string): Promise<Issue | undefined> {
   const [row] = await db.select({ body: issues.body }).from(issues).where(eq(issues.id, id)).limit(1);
-  return row ? (JSON.parse(row.body) as Issue) : undefined;
+  return row ? issueFromBody(row.body) : undefined;
 }
 
 export async function neighbors(id: string): Promise<{ older?: IssueSummary; newer?: IssueSummary }> {
@@ -76,7 +111,7 @@ export async function neighbors(id: string): Promise<{ older?: IssueSummary; new
 
 export async function latestIssues(limit: number): Promise<Issue[]> {
   const rows = await db.select({ body: issues.body }).from(issues).orderBy(desc(issues.id)).limit(limit);
-  return rows.map((row) => JSON.parse(row.body) as Issue);
+  return rows.map((row) => issueFromBody(row.body));
 }
 
 export async function searchIssues(query: string): Promise<Issue[]> {
@@ -87,5 +122,67 @@ export async function searchIssues(query: string): Promise<Issue[]> {
     .where(sql`${issues.searchText} LIKE ${pattern} ESCAPE '\\'`)
     .orderBy(desc(issues.id))
     .limit(SEARCH_LIMIT);
-  return rows.map((row) => JSON.parse(row.body) as Issue);
+  return rows.map((row) => issueFromBody(row.body));
+}
+
+export type KeywordCount = { keyword: string; count: number };
+
+const RANKED_KEYWORDS = `
+  WITH top AS MATERIALIZED (
+    SELECT key, COUNT(*) AS total FROM topic_keywords GROUP BY key ORDER BY total DESC, key LIMIT ?1 OFFSET ?2
+  ),
+  forms AS MATERIALIZED (
+    SELECT key, keyword, COUNT(*) AS uses, MAX(issue_id) AS latest
+    FROM topic_keywords WHERE key IN (SELECT key FROM top) GROUP BY key, keyword
+  )
+  SELECT (SELECT f.keyword FROM forms f WHERE f.key = top.key ORDER BY f.uses DESC, f.latest DESC, f.keyword LIMIT 1) AS keyword,
+         top.total AS count
+  FROM top ORDER BY top.total DESC, top.key`;
+
+export async function topKeywords(limit: number): Promise<KeywordCount[]> {
+  const { results } = await d1().prepare(RANKED_KEYWORDS).bind(limit, 0).all<KeywordCount>();
+  return results;
+}
+
+export async function keywordIndex(limit: number, offset = 0): Promise<{ keywords: KeywordCount[]; total: number }> {
+  const c = d1();
+  const [listed, counted] = await c.batch<Record<string, unknown>>([
+    c.prepare(RANKED_KEYWORDS).bind(limit, offset),
+    c.prepare("SELECT COUNT(DISTINCT key) AS total FROM topic_keywords"),
+  ]);
+  return { keywords: listed.results as KeywordCount[], total: Number(counted.results[0].total) };
+}
+
+export type KeywordTopic = { issueId: string; topic: number; title: string; summary: string };
+export type KeywordTopics = { key: string; keyword: string; total: number; topics: KeywordTopic[] };
+
+export async function keywordTopics(word: string, limit: number, offset = 0): Promise<KeywordTopics | undefined> {
+  const key = keywordKey(word);
+  if (!key) return undefined;
+  const c = d1();
+  const [forms, topics] = await c.batch<Record<string, unknown>>([
+    c
+      .prepare(
+        `SELECT keyword, SUM(COUNT(*)) OVER () AS total FROM topic_keywords WHERE key = ?1
+         GROUP BY keyword ORDER BY COUNT(*) DESC, MAX(issue_id) DESC, keyword LIMIT 1`,
+      )
+      .bind(key),
+    c
+      .prepare(
+        `SELECT k.issue_id AS issueId, k.topic AS topic,
+                json_extract(i.body, '$.topics[' || (k.topic - 1) || '].title') AS title,
+                json_extract(i.body, '$.topics[' || (k.topic - 1) || '].summary') AS summary
+         FROM topic_keywords k JOIN issues i ON i.id = k.issue_id
+         WHERE k.key = ?1 ORDER BY k.issue_id DESC, k.topic ASC LIMIT ?2 OFFSET ?3`,
+      )
+      .bind(key, limit, offset),
+  ]);
+  const form = forms.results[0];
+  if (!form) return undefined;
+  return {
+    key,
+    keyword: String(form.keyword),
+    total: Number(form.total),
+    topics: (topics.results as KeywordTopic[]).map((t) => ({ ...t, summary: snippet(t.summary ?? "") })),
+  };
 }

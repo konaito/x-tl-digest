@@ -82,8 +82,8 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-local
 uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-prod
 ```
 
-- `web-local`: 作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件）を POST し、401、400、201、200（上書き）を見る。そのあと各画面と出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API を見て、幅390と1280でスクショを撮る。最後に38件を足して41号にし、一覧のページ送りと feed の20件を見る。約210項目ある。
-- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、各画面と出口の状態コードと content-type、data 属性、ページ送り、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。約100項目ある。本番の号の数で項目の数が少し変わる。
+- `web-local`: 空の D1 でトップ、`/archive`、`/keywords`、`/api/keywords` を見る。作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件。トピックの語つき）を POST し、401、400、201、200（上書き）を見る。そのあとトップ（最新2号）、`/archive`、号のページ、出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API、キーワード索引、語ごとのページ、`/api/keywords` を見て、幅390と1280でスクショを撮る。38件を足して41号にし、`/archive` のページ送り、feed の20件、`/?before=` の 301、top-keywords の20語、`/api/keywords` の limit を見る。最後に、捨てる語を含む号を送り、整えて受け取ることを見る。約520項目ある（2026-12-20 に522項目だった）。
+- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、トップの最新2号、`/archive` とページ送り、`/?before=` の 301、`/keywords`、`/api/keywords?limit=5`、各画面と出口の状態コードと content-type、data 属性、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。2026-12-20 のデプロイ前の本番では173項目だった。トップに section が無かったため、号ごとの項目が出ていない。デプロイ後の項目の数は測っていない。本番の号の数でも項目の数が少し変わる。本番が新しい構造にデプロイされる前は、新しい項目が FAIL になる。
 - `web-local` と `web-prod` には `--fake-claude` を付けない。付けると引数の誤りで止まる。
 
 ```sh
@@ -115,14 +115,14 @@ Web 版の証拠は `<UTC 時刻>-web-local/` と `<UTC 時刻>-web-prod/` に�
 
 | ファイル | 中身 |
 |---|---|
-| `summary.json` | 判定の全項目（`checks`）、FAIL の中身（`failures`）、送った要求の一覧（`responses`。状態コード、content-type、試行の回数、保存先）、写した時点のコミットと `git status --short web/`、スクショのパス。`web-local` は起動と停止の記録、5317 の listener の前後、`web/.void/v3/d1/` と `web/node_modules/.vite/deps*` の中で実行中に変わったファイル（記録だけで判定にしない）も残す |
+| `summary.json` | 判定の全項目（`checks`）、FAIL の中身（`failures`）、送った要求の一覧（`responses`。状態コード、content-type、試行の回数、301 の Location、保存先）、写した時点のコミットと `git status --short web/`、スクショのパス。`web-local` は起動と停止の記録、5317 の listener の前後、`web/.void/v3/d1/` と `web/node_modules/.vite/deps*` の中で実行中に変わったファイル（記録だけで判定にしない）も残す |
 | `responses/` | 受け取った本文を1要求1ファイルで残したもの |
-| `screenshots/` | `index-390.png`、`index-1280.png`、`issue-latest-390.png`、`issue-latest-1280.png`。全ページを撮る |
+| `screenshots/` | `<名前>-390.png` と `<名前>-1280.png`。名前は `front`、`archive`、`keywords`、`issue-latest` で、`web-local` は `keyword`（`/keywords?k=Node.js`）も撮る。全ページを撮る |
 | `agent-browser.log` | agent-browser に渡した命令と出力 |
 | `command.txt` | 実行した命令。token は書かない |
 | `migrate.log`、`server.log` | `web-local` の `void db migrate` と vite の出力 |
 
-Web 版の判定は、状態コード、content-type、`body[data-page]`、h1 の数、data 属性、要素の数、前後リンクとトピックの中のリンクの href、Atom の XML の構造、JSON の値で見る。画面の文言、クラス名、要素の並びでは判定しない。
+Web 版の判定は、状態コード、301 の Location、content-type、`body[data-page]`、h1 の数、data 属性、要素の数、前後リンクとトピックの中のリンクとキーワードのリンクの href、Atom の XML の構造、JSON の値で見る。画面の文言、クラス名、要素の並びでは判定しない。
 
 ## Cleanup
 
