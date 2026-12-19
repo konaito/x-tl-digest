@@ -1,0 +1,9 @@
+{
+  "status": "posted",
+  "finished_at": "2026-12-20T01:01:20+00:00",
+  "passed": 70,
+  "trends": 8,
+  "discord_message_ids": ["1450000000000000000"],
+  "stats": "取得 5回・446件（新規 308件）→ 判定通過 70件 → 8トピック",
+  "error": "メール送信: メール送信 API が HTTP 500: down"
+}

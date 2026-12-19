@@ -1,0 +1,10 @@
+{
+  "body": {
+    "subject": "XおすすめTLの技術トレンド 12/20 10:00（8トピック）",
+    "body_text": "本文",
+    "body_html": "<p>本文</p>",
+    "mail_cfg": { "enabled": true, "to": ["agent@example.com", "reader@example.com"] },
+    "to": ["reader@example.com"]
+  },
+  "rejected": null
+}
