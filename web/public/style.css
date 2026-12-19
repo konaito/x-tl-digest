@@ -682,11 +682,35 @@ summary:focus-visible {
   font-size: 14px;
 }
 
-.side-link {
-  display: inline-block;
-  margin-top: 12px;
+.side-entry {
+  display: block;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--foreground);
   font-size: 14px;
+  line-height: 1.5;
+}
+
+.side-entry:first-child {
+  border-top: 2px solid var(--foreground);
+}
+
+.side-entry:hover {
+  text-decoration: none;
+}
+
+.side-entry-title {
+  display: block;
   font-weight: 600;
+}
+
+.side-entry:hover .side-entry-title {
+  color: var(--link);
+}
+
+.side-entry-note {
+  display: block;
+  color: var(--muted-foreground);
 }
 
 .rank-list {
@@ -787,13 +811,6 @@ summary:focus-visible {
 @media (min-width: 1024px) {
   .front {
     grid-template-columns: minmax(0, 1fr) var(--sidebar);
-  }
-
-  .front-side > div {
-    position: sticky;
-    top: 24px;
-    max-height: calc(100vh - 48px);
-    overflow-y: auto;
   }
 }
 

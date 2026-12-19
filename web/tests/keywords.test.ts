@@ -167,11 +167,13 @@ describe("語ごとのトピック", () => {
     expect(await t.run(() => keywordTopics("   ", 100))).toBeUndefined();
   });
 
-  test("limit で切っても total は全部の数", async () => {
+  test("limit で切っても total は全部の数で、offset で続きを読める", async () => {
     await store(withTopicKeywords("2026-12-19-1001", "2026-12-19T10:01:28+09:00", [["Node.js"], ["Node.js"]]));
     const found = await t.run(() => keywordTopics("node.js", 1));
-    expect(found?.topics.length).toBe(1);
+    expect(found?.topics.map((topic) => topic.topic)).toEqual([1]);
     expect(found?.total).toBe(2);
+    const next = await t.run(() => keywordTopics("node.js", 1, 1));
+    expect(next?.topics.map((topic) => topic.topic)).toEqual([2]);
   });
 });
 

@@ -473,7 +473,16 @@ export function FrontPage({ issues, keywords }: { issues: Issue[]; keywords: Key
           </p>
         </div>
         <aside class="front-side">
-          <div>
+          <nav class="side-block" aria-label="号と語の一覧">
+            <a class="side-entry" href={archivePath()} data-role="archive-link">
+              <span class="side-entry-title">バックナンバー</span>
+              <span class="side-entry-note">過去の号を日ごとに並べた一覧</span>
+            </a>
+            <a class="side-entry" href="/keywords" data-role="keywords-link">
+              <span class="side-entry-title">キーワード索引</span>
+              <span class="side-entry-note">語を出た回数の多い順に並べた一覧</span>
+            </a>
+          </nav>
           <section class="side-block" data-role="top-keywords" data-count={keywords.length}>
             <h2 class="side-title">よく出たキーワード</h2>
             {keywords.length > 0 ? (
@@ -487,18 +496,7 @@ export function FrontPage({ issues, keywords }: { issues: Issue[]; keywords: Key
             ) : (
               <p class="side-text">まだ語がありません。</p>
             )}
-            <a class="side-link" href="/keywords" data-role="keywords-link">
-              キーワード索引をすべて見る
-            </a>
           </section>
-          <section class="side-block">
-            <h2 class="side-title">バックナンバー</h2>
-            <p class="side-text">過去の号を日ごとに並べた一覧。各号の見出しを5本まで出す。</p>
-            <a class="side-link" href={archivePath()} data-role="archive-link">
-              バックナンバーを開く
-            </a>
-          </section>
-          </div>
         </aside>
       </div>
     </Layout>
@@ -558,21 +556,24 @@ export function KeywordsPage({ keywords, total, page, pageSize }: { keywords: Ke
 
 const KEYWORD_LABEL_LENGTH = 100;
 
-export function KeywordPage({ query, found }: { query: string; found?: KeywordTopics }) {
+function keywordTopicsPath(keyword: string, page: number): string {
+  return page > 1 ? `${keywordPath(keyword)}&page=${page}` : keywordPath(keyword);
+}
+
+export function KeywordPage({ query, found, page, pageSize }: { query: string; found?: KeywordTopics; page: number; pageSize: number }) {
   const shown = found?.keyword ?? query.slice(0, KEYWORD_LABEL_LENGTH);
   const topics = found?.topics ?? [];
   const total = found?.total ?? 0;
+  const first = (page - 1) * pageSize + 1;
+  const range = total > topics.length && topics.length > 0 ? `（${first}〜${first + topics.length - 1}件目）` : "";
+  const hasNext = page * pageSize < total;
   return (
     <Layout title={`「${shown}」が出たトピック | ${SITE.name}`} description={`「${shown}」が付いたトピックを号をまたいで並べた一覧。`} page="keyword">
       <p class="eyebrow">
         <a href="/keywords">キーワード索引</a>
       </p>
       <h1 class="page-title">{shown}</h1>
-      <p class="lead">
-        {found
-          ? `${total}トピック。新しい号から並べた${total > topics.length ? `（新しい${topics.length}件を表示）` : ""}。`
-          : "この語が付いたトピックはありません。"}
-      </p>
+      <p class="lead">{found ? `${total}トピック。新しい号から並べた${range}。` : "この語が付いたトピックはありません。"}</p>
       <ol class="keyword-topics" data-role="keyword-topics" data-key={found?.key ?? ""} data-count={topics.length} data-total={total}>
         {topics.map((topic) => (
           <li data-issue-id={topic.issueId} data-topic={topic.topic}>
@@ -587,6 +588,22 @@ export function KeywordPage({ query, found }: { query: string; found?: KeywordTo
           </li>
         ))}
       </ol>
+      {found && (page > 1 || hasNext) && (
+        <nav class="pager" aria-label="ページ送り">
+          {page > 1 ? (
+            <a href={keywordTopicsPath(found.keyword, page - 1)} data-nav="prev-topics">
+              新しいトピックへ
+            </a>
+          ) : (
+            <span />
+          )}
+          {hasNext && (
+            <a href={keywordTopicsPath(found.keyword, page + 1)} data-nav="next-topics">
+              もっと前のトピック
+            </a>
+          )}
+        </nav>
+      )}
       {!found && (
         <p class="empty" data-role="empty">
           <a href="/keywords">キーワード索引へ戻る</a>

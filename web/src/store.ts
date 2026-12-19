@@ -156,7 +156,7 @@ export async function keywordIndex(limit: number, offset = 0): Promise<{ keyword
 export type KeywordTopic = { issueId: string; topic: number; title: string; summary: string };
 export type KeywordTopics = { key: string; keyword: string; total: number; topics: KeywordTopic[] };
 
-export async function keywordTopics(word: string, limit: number): Promise<KeywordTopics | undefined> {
+export async function keywordTopics(word: string, limit: number, offset = 0): Promise<KeywordTopics | undefined> {
   const key = keywordKey(word);
   if (!key) return undefined;
   const c = d1();
@@ -173,9 +173,9 @@ export async function keywordTopics(word: string, limit: number): Promise<Keywor
                 json_extract(i.body, '$.topics[' || (k.topic - 1) || '].title') AS title,
                 json_extract(i.body, '$.topics[' || (k.topic - 1) || '].summary') AS summary
          FROM topic_keywords k JOIN issues i ON i.id = k.issue_id
-         WHERE k.key = ?1 ORDER BY k.issue_id DESC, k.topic ASC LIMIT ?2`,
+         WHERE k.key = ?1 ORDER BY k.issue_id DESC, k.topic ASC LIMIT ?2 OFFSET ?3`,
       )
-      .bind(key, limit),
+      .bind(key, limit, offset),
   ]);
   const form = forms.results[0];
   if (!form) return undefined;
