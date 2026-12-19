@@ -48,6 +48,8 @@ x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号
 
 `scripts/verify.py run state-local` は `scripts/verify_state.py` を呼ぶ。`web-local` と同じ手順で `web/` の写しを手元の D1 と vite で立て、`.env` に `NEWS_API_TOKEN` と `STATE_API_TOKEN` の乱数を書く。digest.py は別の使い捨てのディレクトリに写し、`config.toml` を置かずに `X_TL_DIGEST_CONFIG` で設定を、環境変数で秘密を渡す（`has_keychain` を偽にする）。Discord、メール送信 API、Workers AI の REST は、台本が 127.0.0.1 に立てるにせものに向ける。`claude` はいつもにせものである。準備が済んだ合図は `web-local` と同じく `GET /` の 200 である。
 
+`web-local` と `state-local` は同時に流さない。どちらも vite を立て、vite-plugin-cloudflare が inspector に同じ番のポート（9229 から）を取るので、後から立てた方が `EADDRINUSE` で立たない（`server.log` に出る）。CLI の `ja-old-config` と `en` は、どれと同時に流してもよい。
+
 ### Web 版の本番（`web-prod`）
 
 起動するものは無い。https://news.konaito.com に GET と、token なしと違う token の POST（本文は `{}`）を送るだけである。1回に約15秒かかる（2026-12-19 に1回測った）。
