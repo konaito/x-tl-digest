@@ -26,7 +26,7 @@ Preconditions:
 手元（`web-local`）:
 
 - **起動して作り物の号を送る。** `uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-local` を実行する。約15秒で終わり、全部 PASS なら終了コード0になる。
-- **受け取りの API を見る。** `summary.json` の `checks` の `POST /api/issues（…）` の項目で、token なしと違う token が 401 で号が作られないこと、JSON でない本文と `{}` と id の誤りが 400 になること、3号が 201、同じ id の上書きが 200 で `created: false` になることを見る。
+- **受け取りの API を見る。** `summary.json` の `checks` の `POST /api/issues（…）` の項目で、token なしと違う token が 401 で号が作られないこと、JSON でない本文と `{}` と id の誤りが 400 になること、3号が 201、同じ id の上書きが 200 で `created: false` になることを見る。`/api/state` の7口の項目で、`STATE_API_TOKEN` を置かない写しでは、token なしと `NEWS_API_TOKEN` の値がどちらも 401 になることを見る。
 - **画面を見る。** `一覧 /`、`号のページ /issues/<id>`、`検索 …` の項目で、data 属性、新しい順、前後リンクの向き、上書きで `data-topic-count` と検索の結果が変わったことを見る。
 - **ページ送りを見る。** 41号にしたときの `older-page` と2ページ目、feed が20件で切れることを見る。
 - **スクショを見る。** `screenshots/` の `index-390.png`、`index-1280.png`、`issue-latest-390.png`、`issue-latest-1280.png` を開く。
@@ -35,7 +35,7 @@ Preconditions:
 
 - **読むだけで確かめる。** `uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-prod` を実行する。約15秒で終わる。
 - **号のページを JSON と突き合わせる。** 最新の号と1つ前の号について、`.json` のトピックの数、source、トピックごとの take、posts、sources の有無と、HTML の要素が合うことを見る。
-- **401 を見る。** token なしと違う token の `POST /api/issues` が 401 になることを見る。本文は `{}` なので、認証が誤って通っても 400 で終わり、号は作られない。
+- **401 を見る。** token なしと違う token の `POST /api/issues` が 401 になることを見る。本文は `{}` なので、認証が誤って通っても 400 で終わり、号は作られない。`/api/state` の7口も、token なしと実行ごとの乱数で 401 になることを見る。本文は `{}` で、token の確認は D1 より前なので、本番の受け口の表には届かない。
 
 ## Gotchas
 

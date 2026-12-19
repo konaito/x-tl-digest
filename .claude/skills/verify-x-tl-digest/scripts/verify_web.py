@@ -371,6 +371,22 @@ def check_not_found(rec: Recorder, missing_id: str) -> None:
     rec.check(f"無い号 /issues/{missing_id}.md: 状態コードが 404", as_md.status == 404, as_md.status)
 
 
+STATE_ROUTES = [
+    ("POST", "/api/state/collects"), ("GET", "/api/state/send-input"), ("POST", "/api/state/sends"),
+    ("PATCH", "/api/state/sends/1"), ("PUT", "/api/state/pending/mail/20261219-100000"),
+    ("DELETE", "/api/state/pending/mail/20261219-100000"), ("PATCH", "/api/state/tweets"),
+]
+
+
+def check_state_unauthorized(rec: Recorder, other_token: str, note: str) -> None:
+    """状態の受け口の7口が、token なしと受け口のものでない token で 401 を返す。本文は {} で、D1 には届かない。"""
+    for method, path in STATE_ROUTES:
+        for kind, token in (("none", None), ("wrong", other_token)):
+            resp = rec.fetch(f"state {kind} {method} {path}", path, method=method,
+                             body=None if method == "GET" else b"{}", auth=token, auth_kind=kind)
+            expect(rec, f"{method} {path}（token {'なし' if kind == 'none' else note}）", resp, 401, "application/json")
+
+
 def check_unauthorized(rec: Recorder, body: bytes, wrong_token: str, note: str) -> None:
     for kind, token in (("none", None), ("wrong", wrong_token)):
         resp = rec.fetch(f"post {kind} token", "/api/issues", method="POST", body=body, auth=token, auth_kind=kind)
@@ -604,6 +620,7 @@ def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: s
     rec.check("空の一覧 /: data-role=empty が出る", bool(parse_html(empty.body).find(attrs={"data-role": "empty"})))
 
     check_unauthorized(rec, body_of(FIXTURE_A), wrong, "正しい号")
+    check_state_unauthorized(rec, token, "NEWS_API_TOKEN の値。STATE_API_TOKEN は置いていない")
     gone = rec.fetch("issue A after 401", f"/issues/{FIXTURE_A['id']}.json")
     rec.check("401 の POST では号ができていない", gone.status == 404, gone.status)
     not_json = rec.fetch("post not json", "/api/issues", method="POST", body=b"not json", auth=token, auth_kind="right")
@@ -777,6 +794,7 @@ def drive_prod(rec: Recorder, summary: dict, session: str) -> None:
     check_api_paging(rec, "/api/issues のページ送り", PROD_BASE, ids)
     check_bad_search(rec, "1文字の検索", rec.fetch("search one char", "/search?q=z"))
     check_unauthorized(rec, b"{}", secrets.token_hex(32), "本文 {}")
+    check_state_unauthorized(rec, secrets.token_hex(32), "実行ごとの乱数")
     summary["screenshots"] = screenshots(rec, session, [("index", "/"), ("issue-latest", f"/issues/{latest}")])
 
 

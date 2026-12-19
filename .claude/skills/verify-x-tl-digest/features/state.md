@@ -50,4 +50,5 @@ Preconditions:
 
 - 台本の Workers AI はにせものである。本物の REST の応答の形（`result.answers`）と、本物で同じ答えが返るかは、この台本では確かめない。#16 の段1で確かめる。
 - 受け口の時刻は `+00:00` の秒までにそろう。digest.py の `now_iso()` と同じ形でないと、受け口の文字列の比べがずれる。
+- この台本では、dry-run の `Clef の比べ`（受け口の判定済みの3件を判定し直す）と、受け口の控えの再送は動かない。dry-run の時点で受け口に判定済みの行が無く、控えを作った後の段4は recent_send で止まるためである。どちらも pytest で確かめる。
 - 判定の細かい分岐（Discord が受け取った後は送った扱いを戻さない、書き戻しの失敗、200件ごとの分割など）は `uv run --with pytest pytest tests/test_state.py` で確かめる。D1 の側の決まり（同時の `POST /sends`、30日の掃除など）は `cd web && bun test tests` で確かめる。

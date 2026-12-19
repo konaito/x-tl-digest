@@ -33,11 +33,6 @@ from verify import POSTS, dump_toml, make_shims, split_stdout
 
 SCENARIO = "state-local"
 ACCOUNT = "verify-account"
-ROUTES = [
-    ("POST", "/api/state/collects"), ("GET", "/api/state/send-input"), ("POST", "/api/state/sends"),
-    ("PATCH", "/api/state/sends/1"), ("PUT", "/api/state/pending/mail/20261219-100000"),
-    ("DELETE", "/api/state/pending/mail/20261219-100000"), ("PATCH", "/api/state/tweets"),
-]
 WRAPPER = "import sys; sys.path.insert(0, '.'); import digest; digest.has_keychain = lambda: False; digest.main()"
 
 
@@ -186,7 +181,7 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
         rec.check(f"{label}: 200 と JSON", resp.status == 200 and resp.json().get("ok") is True, resp.status)
         return resp.json()
 
-    for method, path in ROUTES:
+    for method, path in vw.STATE_ROUTES:
         resp = rec.fetch(f"no-token {method} {path}", path, method=method, body=b"{}" if method != "GET" else None)
         rec.check(f"token なしの {method} {path} が 401", resp.status == 401, resp.status)
     resp = rec.fetch("news-token send-input", "/api/state/send-input", auth=tokens["news"], auth_kind="news")
