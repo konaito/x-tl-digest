@@ -1,6 +1,6 @@
 ---
 name: verify-x-tl-digest
-description: x-tl-digest（X のおすすめTLから技術トレンドを要約して Discord とメールに送る CLI と、送った号を載せる Web 版 news.konaito.com、取得と送信を別の台で動かすための状態の受け口）を確かめる。CLI は送信の回を使い捨てのディレクトリで --dry-run --no-fetch で動かし、Discord の payload、メールの HTML、Web版に載せる号の JSON、DB の状態を証拠に残す。Web 版は web/ の使い捨ての写しを手元の D1 と vite で起動して作り物の号を POST し、本番は読むだけで、各画面と出口の状態コード、content-type、data 属性、スクショを証拠に残す。digest.py の出力（言語、時刻帯、見出し、メール、Web版の号）、config.toml の読み方、秘密の読み出し、web/ の画面、出口、受け取りの API を変えたときに使う。本物の Discord とメールには送らず、本番の Web 版には書き込まず、X、Clef、Keychain にも届かない。
+description: x-tl-digest（X のおすすめTLから技術トレンドを要約して Discord とメールに送る CLI と、送った号を載せる Web 版 news.konaito.com、取得と送信を別の台で動かすための状態の受け口）を確かめる。CLI は送信の回を使い捨てのディレクトリで --dry-run --no-fetch で動かし、Discord の payload、メールの HTML、Web版に載せる号の JSON、DB の状態を証拠に残す。Web 版は web/ の使い捨ての写しを手元の D1 と vite で起動して作り物の号を POST し、本番は読むだけで、各画面と出口の状態コード、content-type、data 属性、スクショを証拠に残す。PWA（manifest、アイコン、service worker）と Web Push の通知も見る。通知は手元の受け口で受けて復号する。digest.py の出力（言語、時刻帯、見出し、メール、Web版の号）、config.toml の読み方、秘密の読み出し、web/ の画面、出口、受け取りの API、PWA と通知を変えたときに使う。本物の Discord、メール、push のサービスには送らず、本番の Web 版には書き込まず、X、Clef、Keychain にも届かない。
 ---
 
 # verify-x-tl-digest
@@ -14,6 +14,7 @@ x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号
 - 本体の checkout の `config.toml` と `data/digest.sqlite` を写したり読んだりしない。本番の写しで、公開の repo に入れてはいけない値を含む。
 - 本番機に ssh で入らない。
 - 本番の Web 版に正しい token で `POST /api/issues` を送らない。号を消す API が無く、作り物が公開ページに残る。Keychain の `x-tl-digest.news-token` も読まない。
+- 本番の `POST /api/push/subscriptions` に正しい形の購読を送らない。本番の号が載るたびに、その endpoint へ通知を送ることになる。送ってよいのは本文 `{}` だけである。
 - 本番の `/api/state` に正しい token で書き込まない。送信の回と投稿と取得の回には消す口が無く、`last_send` と集計の境目に残る。Keychain の `x-tl-digest.state-token` も読まない。
 - `web/` の中で `bunx vite` や `bunx void db migrate` を走らせない。5317 の dev サーバーと `web/.void` の手元の D1 は、`web/` を直している人のものである。`void db migrate --remote` と `void deploy` も使わない。
 - `agent-browser close --all` と `--cdp 9333` は使わない。台本は実行ごとの新しいセッション名で開き、そのセッションだけを閉じる。
@@ -39,10 +40,11 @@ x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号
 1. `tempfile.mkdtemp` で空の使い捨てのディレクトリを作り、`git ls-files -co --exclude-standard -- web` に出るファイルだけを写す。未コミットの変更は入り、`.void`、`.env`、`.void-wrangler.jsonc`、`dist/` などの ignore 済みは入らない。
 2. `node_modules` は実ディレクトリにし、元の `web/node_modules` の中身を1件ずつ symlink する。`.vite`、`.vite-temp`、`.cache`、`.mf` は写しの中に別に持つ。
 3. 写しの中で `bunx void db migrate` を走らせ、写しの `.void/v3/d1/` に手元の D1 ができたことを確かめる。できなければ FAIL で止める。`CLOUDFLARE_` と `NEWS_` で始まる環境変数は子に渡さない。
-4. 乱数の token（64文字）を写しの `.env` に書き、空いているポートで `bunx vite --config verify.vite.config.ts --port <p> --strictPort` を新しいプロセスグループで起動する。`verify.vite.config.ts` は `vite.config.ts` に `cacheDir: ".vite-cache"` を足しただけの設定である。
-5. 準備が済んだ合図は、`GET /` が 200 を返すことである。90秒待っても返らなければ FAIL で止める。
+4. 通知の受け口 `scripts/push_receiver.ts` を、空いているポートで新しいプロセスグループとして起動する。受け口は写しの `tests/webpush.ts` を import し、実行ごとの VAPID の鍵を作る。`GET /control/health` が返らなければ FAIL で止める。
+5. 乱数の token（64文字）、受け口が作った VAPID の鍵、`PUSH_TEST_RECEIVER=http://127.0.0.1:<受け口のポート>/push` を写しの `.env` に書く。空いているポートで `bunx vite --config verify.vite.config.ts --port <p> --strictPort` を新しいプロセスグループで起動する。`verify.vite.config.ts` は `vite.config.ts` に `cacheDir: ".vite-cache"` を足しただけの設定である。
+6. 準備が済んだ合図は、`GET /` が 200 を返すことである。90秒待っても返らなければ FAIL で止める。
 
-1回に約15秒かかる（2026-12-19 に1回測った）。
+1回に約15秒かかる（2026-12-19 に1回測った）。通知と PWA の項目を足した後は、`summary.json` の started_at から finished_at まで24秒だった。足す前の同じ checkout では11秒だった（どちらも 2026-12-20 に1回測った）。増えた分の大半は、通知を待つ固定の待ち（合わせて約9秒）と遅い購読の3秒である。
 
 ### 状態の受け口（`state-local`）
 
@@ -52,7 +54,7 @@ x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号
 
 ### Web 版の本番（`web-prod`）
 
-起動するものは無い。https://news.konaito.com に GET と、token なしと違う token の POST（本文は `{}`）を送るだけである。1回に約15秒かかる（2026-12-19 に1回測った）。
+起動するものは無い。https://news.konaito.com に GET を送る。ほかに送るのは、token なしと違う token の `POST /api/issues` と、`POST /api/push/subscriptions` である。どれも本文は `{}` にする。1回に約15秒かかる（2026-12-19 に1回測った）。通知の版が本番に出る前は、service worker の登録を20秒待って諦めるので、2026-12-20 の1回は35秒だった。
 
 ## Doctor
 
@@ -82,8 +84,8 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-local
 uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-prod
 ```
 
-- `web-local`: 空の D1 でトップ、`/archive`、`/keywords`、`/api/keywords` を見る。作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件。トピックの語つき）を POST し、401、400、201、200（上書き）を見る。そのあとトップ（最新2号）、`/archive`、号のページ、出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API、キーワード索引、語ごとのページ、`/api/keywords` を見て、幅390と1280でスクショを撮る。38件を足して41号にし、`/archive` のページ送り、feed の20件、`/?before=` の 301、top-keywords の20語、`/api/keywords` の limit を見る。最後に、捨てる語を含む号を送り、整えて受け取ることを見る。約520項目ある（2026-12-20 に522項目だった）。
-- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、トップの最新2号、`/archive` とページ送り、`/?before=` の 301、`/keywords`、`/api/keywords?limit=5`、各画面と出口の状態コードと content-type、data 属性、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。2026-12-20 のデプロイ前の本番では173項目だった。トップに section が無かったため、号ごとの項目が出ていない。デプロイ後の項目の数は測っていない。本番の号の数でも項目の数が少し変わる。本番が新しい構造にデプロイされる前は、新しい項目が FAIL になる。
+- `web-local`: 空の D1 でトップ、`/archive`、`/keywords`、`/api/keywords` を見る。作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件。トピックの語つき）を POST し、401、400、201、200（上書き）を見る。そのあとトップ（最新2号）、`/archive`、号のページ、出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API、キーワード索引、語ごとのページ、`/api/keywords` を見て、幅390と1280でスクショを撮る。38件を足して41号にし、`/archive` のページ送り、feed の20件、`/?before=` の 301、top-keywords の20語、`/api/keywords` の limit を見る。最後に、捨てる語を含む号を送り、整えて受け取ることを見る。通知と PWA の項目は次のとおりである。号を送る前に、通知の口（`/api/push/key` と `/api/push/subscriptions`）の 200、201、400、413 を見て、受け口に購読5件を登録する。トップの head と通知の欄、manifest、アイコン、`/sw.js` を見て、headless のブラウザで service worker の登録を見る。いちばん最後に `sent_at` が今の号を送り、受け口に届いた通知を復号して数える。約590項目ある（2026-12-20 に591項目だった。うち通知と PWA は69項目）。
+- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、トップの最新2号、`/archive` とページ送り、`/?before=` の 301、`/keywords`、`/api/keywords?limit=5`、各画面と出口の状態コードと content-type、data 属性、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。2026-12-20 のデプロイ前の本番では173項目だった。トップに section が無かったため、号ごとの項目が出ていない。キーワードの版のデプロイ後は192項目だった（2026-12-20 に1回測った）。本番の号の数でも項目の数が少し変わる。本番が新しい構造にデプロイされる前は、新しい項目が FAIL になる。PWA と通知の項目（manifest、アイコン、`/sw.js`、head の manifest の link、通知の欄、service worker の登録、`/api/push/key` の 200 か 503、`{}` の購読の 400 か 503）も、通知の版が本番に出る前は FAIL になる。通知の版が本番に出る前の 2026-12-20 の本番では212項目だった。既存の192項目は全部 PASS し、足した20項目のうち19項目が FAIL した。PASS したのは、ブラウザでトップを開けた1項目だけである。
 - `web-local` と `web-prod` には `--fake-claude` を付けない。付けると引数の誤りで止まる。
 
 ```sh
@@ -120,24 +122,27 @@ Web 版の証拠は `<UTC 時刻>-web-local/` と `<UTC 時刻>-web-prod/` に�
 | `screenshots/` | `<名前>-390.png` と `<名前>-1280.png`。名前は `front`、`archive`、`keywords`、`issue-latest` で、`web-local` は `keyword`（`/keywords?k=Node.js`）も撮る。全ページを撮る |
 | `agent-browser.log` | agent-browser に渡した命令と出力 |
 | `command.txt` | 実行した命令。token は書かない |
-| `migrate.log`、`server.log` | `web-local` の `void db migrate` と vite の出力 |
+| `migrate.log`、`server.log` | `web-local` の `void db migrate` と vite の出力。`server.log` には Worker が送った回の `{"push":{"attempted","sent","removed","failed"}}` も出る |
+| `push-deliveries.jsonl` | `web-local` の受け口に届いた通知を1通1行で残したもの。endpoint、返した状態コード、Content-Encoding と TTL、VAPID の検証の結果（aud、sub、exp）、復号した中身。VAPID の鍵の値と Authorization の生の値は書かない |
+| `push-receiver.log` | 受け口の標準出力とエラー |
 
-Web 版の判定は、状態コード、301 の Location、content-type、`body[data-page]`、h1 の数、data 属性、要素の数、前後リンクとトピックの中のリンクとキーワードのリンクの href、Atom の XML の構造、JSON の値で見る。画面の文言、クラス名、要素の並びでは判定しない。
+Web 版の判定は、状態コード、301 の Location、content-type、`body[data-page]`、h1 の数、data 属性、要素の数、前後リンクとトピックの中のリンクとキーワードのリンクの href、Atom の XML の構造、JSON の値で見る。画面の文言、クラス名、要素の並びでは判定しない。通知は、受け口に届いた数と、復号した JSON の値と、VAPID の claims で見る。`responses/` に残す本文の中の VAPID の鍵は `<VAPID_PUBLIC_KEY>` と `<VAPID_PRIVATE_KEY>` に置き換える。`summary.json` の `front_app_before` と `front_app_after` は、実行の前後の `lsappinfo front` である。記録だけで判定にしない。
 
 ## Cleanup
 
 `run` は終わると `finally` で使い捨てのディレクトリを消す。プロセスは残らない。証拠のディレクトリは消さない。証拠を片付けるときは、本体の checkout の `artifacts/verify-x-tl-digest/` から自分で消す。
 
-`web-local` は `finally` で、自分が起動した vite のプロセスグループ（pid と同じ pgid）に SIGTERM を送り、15秒で止まらなければ SIGKILL を送る。続けて agent-browser の自分のセッションを閉じ、使い捨てのディレクトリを消す。片付けの各段は1つ失敗しても次へ進む。プロセスグループが残っていないこと、ポートが空いたこと、セッションを閉じたこと、ディレクトリが消えたこと、証拠に token が残っていないことも判定の項目に入る。`web-prod` は agent-browser のセッションを閉じるだけである。
+`web-local` は `finally` で、自分が起動した vite のプロセスグループ（pid と同じ pgid）に SIGTERM を送り、15秒で止まらなければ SIGKILL を送る。通知の受け口のプロセスグループも同じ手順で止める。続けて agent-browser の自分のセッションを閉じ、使い捨てのディレクトリを消す。片付けの各段は1つ失敗しても次へ進む。どちらのプロセスグループも残っていないこと、ポートが空いたこと、セッションを閉じたこと、ディレクトリが消えたことも判定の項目に入る。証拠に token と VAPID の鍵（公開鍵と秘密鍵）が残っていないことも判定の項目に入る。`web-prod` は agent-browser のセッションを閉じるだけである。
 
 ## Helpers
 
 - `scripts/verify.py doctor`
 - `scripts/verify.py run {ja-old-config,en} [--fake-claude]`
 - `scripts/verify.py run {web-local,web-prod}`（中身は `scripts/verify_web.py`）
+- `scripts/push_receiver.ts --webpush <写しの tests/webpush.ts> --port <n> --log <jsonl>`（`web-local` が `bun run` で起動する通知の受け口。手で起動することはない。`GET /control/health`、`GET /control/vapid`、`POST /control/subscribers`（`endpoint`、返す `status`、遅らせる `delay_ms`）、`POST /push` の4口を持つ）
 - `scripts/verify.py run state-local`（中身は `scripts/verify_state.py`）
 
-どれも `uv run python` で、検証する checkout の根から呼ぶ。`uv run` が checkout の `.venv`（twifork が入っている）を使う。
+`verify.py` は `uv run python` で、検証する checkout の根から呼ぶ。`uv run` が checkout の `.venv`（twifork が入っている）を使う。
 
 ## 地図
 

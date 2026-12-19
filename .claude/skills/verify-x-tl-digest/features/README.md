@@ -17,6 +17,8 @@ x-tl-digest の利用者から見える動きを確かめる手順の正本で�
 - Web 版は `verify.py run web-local`（使い捨ての写しと手元の D1）と `verify.py run web-prod`（本番を読むだけ）で動かす。
 - 状態の受け口と `--state remote` は `verify.py run state-local` で動かす。本番の `/api/state` には書かない。`web/` で `bunx vite` を起動せず、5317 の dev サーバーと `web/.void` の手元の D1 には触らない。
 - 本番の `POST /api/issues` は、token なしと違う token だけを送る。Keychain の `x-tl-digest.news-token` は読まない。
+- 本番の `POST /api/push/subscriptions` には本文 `{}` だけを送る。正しい形の購読を送ると、本番の号が載るたびに、Worker がその endpoint へ通知を送る。
+- 通知は本物の push のサービスに送らない。`web-local` は `PUSH_TEST_RECEIVER` で手元の受け口に向ける。
 
 ## Proof and skip reporting
 
@@ -24,11 +26,12 @@ x-tl-digest の利用者から見える動きを確かめる手順の正本で�
 - `--fake-claude` で流した回は、要約の言語を確かめたことにしない。
 - pytest で確かめた項目を、台本で確かめたと書かない。
 - `web-prod` は正しい token の POST をしないので、本番で受け取りが通ることは確かめたことにしない。
+- 通知は手元の受け口で復号して確かめる。本物のブラウザが通知を出すこと、本物の push のサービスが受け付けること、通知の許可の流れは、この台本では確かめていない。
 
 ## Features
 
 - [送信の回の dry-run](./send-dry-run.md): Discord の payload、メール、Web版の号、DB の状態。
 - [出力の言語と時刻帯](./output-language.md): `language` と `timezone`。
 - [秘密の読み出し](./secrets.md): Keychain、`[keychain]`、環境変数、ct0 の書き戻し。
-- [Web 版](./web.md): news.konaito.com のトップ（最新2号）、バックナンバー（`/archive`）、号のページ、キーワード索引（`/keywords`）、検索、出口（JSON、Markdown、Atom、llms.txt、一覧の API、キーワードの API）、受け取りの API。
+- [Web 版](./web.md): news.konaito.com のトップ（最新2号）、バックナンバー（`/archive`）、号のページ、キーワード索引（`/keywords`）、検索、出口（JSON、Markdown、Atom、llms.txt、一覧の API、キーワードの API）、受け取りの API、PWA（manifest、アイコン、service worker）、Web Push の通知と購読の口。
 - [状態の受け口と、取得と送信を別の台で動かす回](./state.md): `/api/state` の7口、取得の回の送り出し、`--state remote`、戻しと基準の送信の回。
