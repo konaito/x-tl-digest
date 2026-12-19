@@ -9,8 +9,8 @@ export const SITE = {
 };
 
 export const LABELS = {
-  ja: { take: "AIの所感", posts: "主要ツイート", sources: "ソース", topics: "トピック" },
-  en: { take: "AI's take", posts: "Key posts", sources: "Sources", topics: "topics" },
+  ja: { take: "AIの所感", posts: "主要ツイート", sources: "ソース", topics: "トピック", toc: "目次" },
+  en: { take: "AI's take", posts: "Key posts", sources: "Sources", topics: "topics", toc: "Contents" },
 } as const;
 
 export function issuePath(id: string, ext: "" | ".json" | ".md" = ""): string {
