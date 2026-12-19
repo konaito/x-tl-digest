@@ -3,7 +3,7 @@ import type { Issue } from "./issue";
 import { d1 } from "./store";
 
 export const OG_TIMEOUT_MS = 4000;
-export const OG_MAX_BYTES = 512 * 1024;
+export const OG_MAX_BYTES = 1024 * 1024;
 export const OG_MAX_REDIRECTS = 3;
 export const OG_IMAGE_URL_MAX_LENGTH = 2000;
 export const OG_SOURCES_PER_TOPIC = 2;

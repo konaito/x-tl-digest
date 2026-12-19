@@ -25,11 +25,13 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 
@@ -1367,7 +1369,78 @@ def check_push_sending(rec: Recorder, summary: dict, push: PushReceiver, subs: l
               deleted == {s["name"]: s["kept"] for s in subs}, deleted)
 
 
-def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: str, push: PushReceiver) -> None:
+class SourceOrigin:
+    """SOURCE_FETCH_TEST_ORIGIN の受け口。Worker がソースのページを取りに行く要求を受け、/a1/ のソースは 404、ほかは相対の og:image を返す。"""
+
+    def __init__(self):
+        self.requests: list[dict] = []
+        origin = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                url = (query.get("url") or [""])[0]
+                origin.requests.append({"url": url, "x-source-url": self.headers.get("x-source-url")})
+                parts = urllib.parse.urlsplit(url)
+                slug = "-".join(p for p in parts.path.split("/") if p and p != "source")
+                if "/a1/" in parts.path:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body = f'<!doctype html><html><head><meta property="og:image" content="/og/{slug}.png"></head><body></body></html>'.encode()
+                self.send_response(200)
+                self.send_header("content-type", "text/html; charset=utf-8")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def wait_for(self, count: int, seconds: float) -> bool:
+        deadline = time.time() + seconds
+        while time.time() < deadline and len(self.requests) < count:
+            time.sleep(0.2)
+        return len(self.requests) >= count
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def og_image_of(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    slug = "-".join(p for p in parts.path.split("/") if p and p != "source")
+    return f"{parts.scheme}://{parts.netloc}/og/{slug}.png"
+
+
+def check_source_images(rec: Recorder, origin: SourceOrigin, front: Node, token: str) -> None:
+    rec.check("ソースの取得の要求が全部 x-source-url を持ち、元の URL と同じ",
+              bool(origin.requests) and all(r["x-source-url"] == r["url"] for r in origin.requests), origin.requests[:5])
+    fixtures = (FIXTURE_A, FIXTURE_B, FIXTURE_C)
+    sources = sorted({u for item in fixtures for t in item["topics"] for u in t["sources"][:2]})
+    rec.check(f"A、B、C、B の上書きを載せた後、各トピックの先頭2件のソース {len(sources)} 件を1回ずつ取りに行き、上書きで増えない",
+              sorted(r["url"] for r in origin.requests) == sources, sorted(r["url"] for r in origin.requests))
+    b1, c1 = FIXTURE_B["topics"][0]["sources"][0], FIXTURE_C["topics"][0]["sources"][0]
+    got = {"B#1": thumb_of(front, FIXTURE_B["id"], 1), "C#1": thumb_of(front, FIXTURE_C["id"], 1)}
+    rec.check("トップ /: og:image の取れたトピックは、相対の og:image をページの URL で絶対にした画像をサムネにする",
+              got == {"B#1": [og_image_of(b1)], "C#1": [og_image_of(c1)]}, got)
+    unauthorized = rec.fetch("backfill no token", "/api/source-images/backfill", method="POST", body=b"{}")
+    expect(rec, "POST /api/source-images/backfill（token なし）", unauthorized, 401, "application/json")
+    filled = rec.fetch("backfill", "/api/source-images/backfill", method="POST", body=b"{}", auth=token, auth_kind="right")
+    expect(rec, "POST /api/source-images/backfill", filled, 200, "application/json")
+    data = filled.json()
+    rec.check("POST /api/source-images/backfill: 取りに行った後なので processed と remaining が 0",
+              data.get("ok") is True and data.get("processed") == 0 and data.get("remaining") == 0, data)
+
+
+def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: str, push: PushReceiver,
+                origin: SourceOrigin) -> None:
     base = rec.base
     check_front(rec, "空のトップ /", rec.fetch("front empty", "/"), [], expected_top=[])
     empty = rec.fetch("archive empty", "/archive")
@@ -1412,10 +1485,14 @@ def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: s
     rec.check("POST /api/issues（同じ id の号 B を上書き）: created が false",
               again.json() == {"ok": True, "id": FIXTURE_B["id"], "created": False}, again.body[:300].decode(errors="replace"))
 
+    expected_sources = {u for item in (FIXTURE_A, FIXTURE_B, FIXTURE_C) for t in item["topics"] for u in t["sources"][:2]}
+    origin.wait_for(len(expected_sources), 15)
+    time.sleep(SOURCE_SETTLE_SECONDS)
     issues = [FIXTURE_C, FIXTURE_B2, FIXTURE_A]
     ids = [i["id"] for i in issues]
     words = keyword_list(issues)
     front = check_front(rec, "トップ /", rec.fetch("front", "/"), [stored(i) for i in issues], expected_top=words)
+    check_source_images(rec, origin, front, token)
     rec.check("トップ /: og:image の無い A の1つ目のトピックは、投稿の最初の画像を小さい版でサムネにする",
               thumb_of(front, FIXTURE_A["id"], 1) == [POST_IMAGES[0] + "?name=small"], thumb_of(front, FIXTURE_A["id"], 1))
     check_index(rec, "バックナンバー /archive", rec.fetch("archive", "/archive"), expected_ids=ids,
@@ -1551,20 +1628,22 @@ def run_local(repo: Path, evid: Path) -> int:
     scratch = Path(tempfile.mkdtemp(prefix="xtl-web-verify-"))
     session = f"xtl-verify-{evid.name.lower()}"
     token = secrets.token_hex(32)
-    state: dict = {"server": None, "browser": False, "receiver": None, "push": None}
+    state: dict = {"server": None, "browser": False, "receiver": None, "push": None, "origin": None}
 
     def prepare() -> dict[str, str] | None:
         state["receiver"], state["push"] = start_receiver(scratch, evid, rec, summary)
         if state["push"] is None:
             return None
+        state["origin"] = SourceOrigin()
+        summary["source_origin"] = state["origin"].base
         return {"VAPID_PUBLIC_KEY": state["push"].public_key, "VAPID_PRIVATE_KEY": state["push"].private_key,
-                "PUSH_TEST_RECEIVER": state["push"].base + "/push"}
+                "PUSH_TEST_RECEIVER": state["push"].base + "/push", "SOURCE_FETCH_TEST_ORIGIN": state["origin"].base}
 
     def drive() -> None:
         state["server"] = start_local(repo, scratch, evid, rec, summary, token, prepare=prepare)
         if state["server"] is not None and summary["server"]["ready"]:
             state["browser"] = True
-            drive_local(rec, summary, session, token, secrets.token_hex(32), state["push"])
+            drive_local(rec, summary, session, token, secrets.token_hex(32), state["push"], state["origin"])
 
     def stopper(key: str, proc: subprocess.Popen):
         def stop():
@@ -1575,6 +1654,9 @@ def run_local(repo: Path, evid: Path) -> int:
     try:
         guarded(rec, drive)
     finally:
+        if state["origin"] is not None:
+            summary["source_requests"] = state["origin"].requests
+            state["origin"].stop()
         server = state["server"]
         if server is not None:
             attempt(rec, "止めた後、vite のプロセスグループが残っていない", stopper("server_stop", server))
@@ -1701,6 +1783,7 @@ def run_prod(repo: Path, evid: Path) -> int:
 
 
 PREVIEW_ISSUES_MAX = 200
+SOURCE_SETTLE_SECONDS = 2
 PREVIEW_BACKFILL_CALLS = 40
 PREVIEW_SHOTS = [("top", "/", False), ("full", "/", True), ("w1", "/#w1", False), ("w3", "/#w3", False), ("other", "/#w-other", False)]
 
