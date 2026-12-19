@@ -22,6 +22,7 @@ import tomllib
 import traceback
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -98,8 +99,10 @@ TEXT = {
         "notebooklm_sources": "NotebookLM用ソース",
         "sources": "ソース",
         "subject": "{title} {time}（{trends}トピック）",
-        "mail_date": "{time} ・ {stats}",
+        "toc": "目次",
+        "count": "{label}（{n}件）",
         "mail_footer": "x-tl-digest が自動で送っています。",
+        "web_link": "Web 版とバックナンバー",
         "stage_failed": "{stage}で失敗した: {reason}",
         "lock_timeout": "別の実行が {sec} 秒待っても終わらないので、この回は何もせずに終えた",
         "collect_streak": "取得だけの回が{streak}回続けて失敗した。次に成功するまで、この警告は出さない。{errors}",
@@ -121,8 +124,10 @@ TEXT = {
         "notebooklm_sources": "Sources for NotebookLM",
         "sources": "Sources",
         "subject": "{title} {time} (topics: {trends})",
-        "mail_date": "{time} · {stats}",
+        "toc": "Contents",
+        "count": "{label} ({n})",
         "mail_footer": "Sent automatically by x-tl-digest.",
+        "web_link": "Web edition and back issues",
         "stage_failed": "{stage} failed: {reason}",
         "lock_timeout": "Another run did not finish within {sec} seconds, so this run did nothing",
         "collect_streak": "Collect runs failed {streak} times in a row. This warning will not repeat until one succeeds. {errors}",
@@ -929,67 +934,160 @@ def build_subject(trends: list[dict], now: datetime) -> str:
     return tr("subject", title=TEXT[LANGUAGE]["title"], time=f"{now:%m/%d %H:%M}", trends=len(trends))
 
 
+MAIL_COLORS = {
+    "background": "#ffffff",
+    "foreground": "#09090b",
+    "muted": "#f4f4f5",
+    "muted_foreground": "#71717b",
+    "border": "#e4e4e7",
+    "primary": "#18181b",
+    "primary_foreground": "#fafafa",
+    "link": "#1d4ed8",
+    "take_rule": "#a1a1aa",
+}
+MAIL_FONT = ("-apple-system,BlinkMacSystemFont,'Hiragino Sans','Hiragino Kaku Gothic ProN',"
+             "'Noto Sans JP','Segoe UI',sans-serif")
+MAIL_POST_CHARS = 90
+MAIL_SOURCE_PATH_CHARS = 60
+TRACKING_PARAM = re.compile(r"^(utm_.+|fbclid|gclid)$")
+
+
+def web_site_url(web_cfg: dict) -> str | None:
+    """Web 版のトップの URL。受け取り API と同じ origin にある（web/routes/index.tsx と web/routes/api/issues.ts）。"""
+    if not web_cfg.get("enabled"):
+        return None
+    parts = urllib.parse.urlsplit(web_cfg.get("endpoint") or "")
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def source_label(url: str) -> tuple[str, str]:
+    """web/src/source.ts の sourceLabel と同じ見せ方にする。"""
+    parts = urllib.parse.urlsplit(url)
+    if not parts.netloc:
+        return url, ""
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+             if not TRACKING_PARAM.match(k)]
+    path = urllib.parse.unquote(parts.path)
+    path = f"{path}?{urllib.parse.unquote(urllib.parse.urlencode(query))}" if query else path.rstrip("/")
+    return parts.hostname.removeprefix("www.") if parts.hostname else parts.netloc, path
+
+
 def build_email(
-    trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: str, now: datetime | None = None
+    trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: str, now: datetime | None = None,
+    site_url: str | None = None,
 ) -> tuple[str, str, str]:
-    """件名・プレーンテキスト・HTML を返す。メールクライアントで崩れないよう、HTML はインラインCSSだけで書く。"""
+    """件名・プレーンテキスト・HTML を返す。
+
+    見た目は Web 版の号のページ（web/public/style.css）にそろえる。メールクライアントで崩れないよう、
+    HTML は table の組みとインラインのスタイルだけで書き、CSS の変数、flex、grid、擬似要素を使わない。
+    """
     now = now or datetime.now(TZ)
     text = TEXT[LANGUAGE]
+    c = MAIL_COLORS
     subject = build_subject(trends, now)
+    sent_at = f"{now:%Y/%m/%d %H:%M}"
     esc = html.escape
-    text_parts = [f"{subject}\n{stats_line}\n"]
-    blocks = []
-    for i, trend in enumerate(trends, 1):
-        first = rows[trend["tweet_ids"][0]]
-        first_url = f"https://x.com/{first['author']}/status/{first['id']}"
+    topics = []
+    for trend in trends:
         tweets = [(rows[tid], f"https://x.com/{rows[tid]['author']}/status/{tid}") for tid in trend["tweet_ids"]]
+        topics.append({"trend": trend, "url": tweets[0][1], "tweets": tweets})
 
-        text_parts.append(
-            f"{'=' * 40}\n{i}. {trend['title']}\n{first_url}\n\n{trend['summary']}\n\n[{text['take']}]\n{trend['take']}\n\n[{text['key_posts']}]\n"
-            + "\n".join(f"@{r['author']} {one_line(r['text'], 80)}\n  {u}" for r, u in tweets)
-            + (f"\n\n[{text['sources']}]\n" + "\n".join(trend["source_urls"]) if trend["source_urls"] else "")
-            + "\n"
-        )
+    def count(label: str, n: int) -> str:
+        return tr("count", label=label, n=n)
 
-        tweet_items = "".join(
-            f'<li style="margin:0 0 6px"><a href="{esc(u)}" style="color:#1d4ed8;text-decoration:none">@{esc(r["author"])}</a> '
-            f'<span style="color:#475569">{esc(one_line(r["text"], 90))}</span></li>'
-            for r, u in tweets
-        )
-        source_html = ""
+    rule = "=" * 40
+    text_parts = [f"{text['title']}\n{sent_at}\n{stats_line}\n", f"{text['toc']}\n"
+                  + "".join(f"{i}. {t['trend']['title']}\n" for i, t in enumerate(topics, 1))]
+    for i, topic in enumerate(topics, 1):
+        trend = topic["trend"]
+        part = (f"{rule}\n{i}. {trend['title']}\n{topic['url']}\n\n{trend['summary']}\n\n"
+                f"[{text['take']}]\n{trend['take']}\n\n[{count(text['key_posts'], len(topic['tweets']))}]\n"
+                + "\n".join(f"@{r['author']} {one_line(r['text'], 80)}\n  {u}" for r, u in topic["tweets"]) + "\n")
         if trend["source_urls"]:
-            source_items = "".join(
-                f'<li style="margin:0 0 4px;word-break:break-all"><a href="{esc(u)}" style="color:#1d4ed8">{esc(u)}</a></li>'
-                for u in trend["source_urls"]
-            )
-            source_html = (
-                f'<p style="margin:14px 0 4px;font-size:12px;color:#64748b;font-weight:bold">{esc(text["sources"])}</p>'
-                f'<ul style="margin:0;padding-left:18px;font-size:13px">{source_items}</ul>'
-            )
+            part += f"\n[{count(text['sources'], len(trend['source_urls']))}]\n" + "\n".join(trend["source_urls"]) + "\n"
+        text_parts.append(part)
+    footer_lines = [text["mail_footer"]] + ([f"{text['web_link']}: {site_url}"] if site_url else [])
+    text_parts.append("-" * 40 + "\n" + "\n".join(footer_lines) + "\n")
+
+    label_style = f"margin:0 0 8px;font-size:14px;line-height:1.5;font-weight:600;color:{c['muted_foreground']}"
+    table = 'role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"'
+    toc_rows = "".join(
+        f'<tr><td width="24" valign="top" style="padding:0 8px 8px 0;font-size:14px;line-height:1.6;'
+        f'color:{c["muted_foreground"]};text-align:right">{i}</td>'
+        f'<td valign="top" style="padding:0 0 8px;font-size:16px;line-height:1.6;color:{c["foreground"]}">'
+        f'{esc(t["trend"]["title"])}</td></tr>'
+        for i, t in enumerate(topics, 1)
+    )
+    blocks = []
+    for i, topic in enumerate(topics, 1):
+        trend = topic["trend"]
+        posts = "".join(
+            f'<div style="margin:0 0 8px;padding:0 0 0 12px;border-left:2px solid {c["border"]};'
+            f'font-size:14px;line-height:1.7">'
+            f'<a href="{esc(u)}" style="color:{c["link"]};text-decoration:none;font-weight:600">@{esc(r["author"])}</a><br>'
+            f'<span style="color:{c["muted_foreground"]}">{esc(one_line(r["text"], MAIL_POST_CHARS))}</span></div>'
+            for r, u in topic["tweets"]
+        )
+        sources = ""
+        if trend["source_urls"]:
+            items = []
+            for u in trend["source_urls"]:
+                host, path = source_label(u)
+                path_html = f' <span style="color:{c["muted_foreground"]};font-weight:400">{esc(one_line(path, MAIL_SOURCE_PATH_CHARS))}</span>' if path else ""
+                items.append(
+                    f'<div style="margin:0 0 4px;font-size:14px;line-height:1.7;word-break:break-all">'
+                    f'<a href="{esc(u)}" style="color:{c["link"]};text-decoration:none;font-weight:600">{esc(host)}{path_html}</a></div>'
+                )
+            sources = (f'<p style="{label_style};margin-top:24px">{esc(count(text["sources"], len(trend["source_urls"])))}</p>'
+                       f'<div data-role="sources">{"".join(items)}</div>')
         blocks.append(
-            '<div style="padding:20px 0;border-top:1px solid #e2e8f0">'
-            f'<h2 style="margin:0 0 10px;font-size:18px;line-height:1.4">'
-            f'<a href="{esc(first_url)}" style="color:#0f172a;text-decoration:none">{i}. {esc(trend["title"])}</a></h2>'
-            f'<p style="margin:0 0 12px;font-size:15px;line-height:1.75;color:#1e293b">{esc(trend["summary"])}</p>'
-            '<div style="margin:0 0 12px;padding:10px 14px;background:#f8fafc;border-left:3px solid #94a3b8">'
-            f'<p style="margin:0 0 4px;font-size:12px;color:#64748b;font-weight:bold">{esc(text["take"])}</p>'
-            f'<p style="margin:0;font-size:14px;line-height:1.7;color:#334155">{esc(trend["take"])}</p></div>'
-            f'<p style="margin:0 0 4px;font-size:12px;color:#64748b;font-weight:bold">{esc(text["key_posts"])}</p>'
-            f'<ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6">{tweet_items}</ul>'
-            f"{source_html}</div>"
+            f'<tr><td data-topic="{i}" style="padding:40px 0;border-bottom:1px solid {c["border"]}">'
+            f'<table {table}><tr>'
+            f'<td width="28" valign="top" style="padding:1px 12px 0 0">'
+            f'<span style="display:inline-block;width:28px;border-radius:6px;'
+            f'background:{c["primary"]};color:{c["primary_foreground"]};font-size:14px;line-height:28px;'
+            f'font-weight:600;text-align:center">{i}</span></td>'
+            f'<td valign="top"><h2 style="margin:0;font-size:20px;line-height:1.5;font-weight:600">'
+            f'<a href="{esc(topic["url"])}" style="color:{c["foreground"]};text-decoration:none">{esc(trend["title"])}</a></h2></td>'
+            f'</tr></table>'
+            f'<p data-role="summary" style="margin:16px 0 0;font-size:16px;line-height:1.8;color:{c["foreground"]}">{esc(trend["summary"])}</p>'
+            f'<table {table} style="margin:24px 0 0"><tr><td data-role="take" style="padding:16px 20px;background:{c["muted"]};'
+            f'border-left:4px solid {c["take_rule"]};border-radius:0 6px 6px 0">'
+            f'<p style="margin:0 0 4px;font-size:14px;line-height:1.5;font-weight:600;color:{c["foreground"]}">{esc(text["take"])}</p>'
+            f'<p style="margin:0;font-size:16px;line-height:1.8;color:{c["foreground"]}">{esc(trend["take"])}</p></td></tr></table>'
+            f'<p style="{label_style};margin-top:24px">{esc(count(text["key_posts"], len(topic["tweets"])))}</p>'
+            f'<div data-role="posts">{posts}</div>'
+            f"{sources}</td></tr>"
         )
 
+    web_link = ""
+    if site_url:
+        shown = site_url.split("://", 1)[-1]
+        web_link = (f'<p style="margin:4px 0 0">{esc(text["web_link"])}: '
+                    f'<a href="{esc(site_url)}" style="color:{c["link"]};text-decoration:none">{esc(shown)}</a></p>')
+    preheader = " / ".join(t["trend"]["title"] for t in topics)
     body_html = (
-        '<!DOCTYPE html><html><head><meta charset="utf-8"></head>'
-        '<body style="margin:0;padding:0;background:#ffffff">'
-        '<div style="max-width:640px;margin:0 auto;padding:24px 16px;'
-        'font-family:-apple-system,BlinkMacSystemFont,\'Hiragino Sans\',\'Noto Sans JP\',sans-serif">'
-        f'<h1 style="margin:0 0 4px;font-size:20px;color:#0f172a">{esc(text["title"])}</h1>'
-        f'<p style="margin:0 0 8px;font-size:13px;color:#64748b">{tr("mail_date", time=f"{now:%Y/%m/%d %H:%M}", stats=esc(stats_line))}</p>'
+        f'<!DOCTYPE html><html lang="{LANGUAGE}"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">'
+        f"<title>{esc(subject)}</title></head>"
+        f'<body style="margin:0;padding:0;background:{c["background"]};-webkit-text-size-adjust:100%">'
+        f'<div style="display:none;max-height:0;overflow:hidden">{esc(preheader)}</div>'
+        f'<table {table} style="background:{c["background"]}"><tr><td align="center" style="padding:0 16px">'
+        f'<table {table} data-role="issue" style="max-width:640px;font-family:{MAIL_FONT};color:{c["foreground"]}">'
+        f'<tr><td style="padding:32px 0 24px;border-bottom:1px solid {c["border"]}">'
+        f'<p data-role="sent-at" style="margin:0 0 4px;font-size:14px;line-height:1.5;color:{c["muted_foreground"]}">{sent_at}</p>'
+        f'<h1 style="margin:0;font-size:24px;line-height:1.4;font-weight:600;color:{c["foreground"]}">{esc(text["title"])}</h1>'
+        f'<p data-role="stats" style="margin:8px 0 0;font-size:14px;line-height:1.7;color:{c["muted_foreground"]}">{esc(stats_line)}</p>'
+        f"</td></tr>"
+        f'<tr><td data-role="toc" style="padding:24px 0 16px;border-bottom:1px solid {c["border"]}">'
+        f'<p style="{label_style}">{esc(text["toc"])}</p><table {table}>{toc_rows}</table></td></tr>'
         + "".join(blocks)
-        + '<p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8">'
-        f"{esc(text['mail_footer'])}</p>"
-        "</div></body></html>"
+        + f'<tr><td data-role="footer" style="padding:24px 0 32px;font-size:14px;line-height:1.7;color:{c["muted_foreground"]}">'
+        f'<p style="margin:0">{esc(text["mail_footer"])}</p>{web_link}</td></tr>'
+        "</table></td></tr></table></body></html>"
     )
     return subject, "\n".join(text_parts), body_html
 
@@ -1965,7 +2063,8 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         row_map = {r["id"]: r for r in candidates}
         messages = build_messages(header, trends, row_map)
         mail_cfg = cfg.get("mail", {})
-        email = build_email(trends, row_map, stats_line, sent_at) if mail_cfg.get("enabled") else None
+        email = (build_email(trends, row_map, stats_line, sent_at, web_site_url(web_cfg))
+                 if mail_cfg.get("enabled") else None)
         issue = build_issue(trends, row_map, stats_line, sent_at) if web_cfg.get("enabled") else None
         if args.dry_run:
             print(json.dumps(messages, ensure_ascii=False, indent=2))

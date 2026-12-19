@@ -58,7 +58,7 @@ def test_english_digest(env, claude):
 
     (subject, body_text, body_html), = env.mails
     assert subject == "Tech trends on your X timeline 12/18 20:00 (topics: 2)"
-    assert "[AI's take]\nTake A." in body_text and "[Key posts]" in body_text and "[Sources]" in body_text
+    assert "[AI's take]\nTake A." in body_text and "[Key posts (2)]" in body_text and "[Sources (1)]" in body_text
     assert ">Tech trends on your X timeline</h1>" in body_html and "2026/12/18 20:00" in body_html
     assert "Sent automatically by x-tl-digest." in body_html
 
