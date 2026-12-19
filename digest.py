@@ -1045,7 +1045,7 @@ def build_email(
         blocks.append(
             f'<tr><td data-topic="{i}" style="padding:40px 0;border-bottom:1px solid {c["border"]}">'
             f'<table {table}><tr>'
-            f'<td width="28" valign="top" style="padding:1px 12px 0 0">'
+            f'<td width="28" valign="top" style="padding:0 12px 0 0">'
             f'<span style="display:inline-block;width:28px;border-radius:6px;'
             f'background:{c["primary"]};color:{c["primary_foreground"]};font-size:14px;line-height:28px;'
             f'font-weight:600;text-align:center">{i}</span></td>'
