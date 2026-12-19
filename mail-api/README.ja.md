@@ -84,7 +84,7 @@ claspを使う方法と、エディタだけを使う方法がある。どちら
 ## x-tl-digestにつなぐ
 
 1. WebアプリのURLとtokenを、x-tl-digestの側に入れる。手順は[READMEの「メールも送るとき」](../README.ja.md#メールも送るとき)にある。
-2. `config.toml`の`[mail]`の`to`に、`ALLOWED_TO`に入れたアドレスを1件だけ書く。このAPIは1回に1件の宛先にしか送らないので、2件書くと毎回失敗する。
+2. `config.toml`の`[mail]`の`to`に、`ALLOWED_TO`に入れたアドレスを書く。このAPIは1回に1件の宛先にしか送らないので、x-tl-digestは`to`の宛先1件ごとにAPIを1回呼ぶ。
 
 ## 呼び方
 

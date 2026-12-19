@@ -192,11 +192,12 @@ def test_mail_api_url_and_token_come_from_the_environment(no_keychain, monkeypat
 
     monkeypatch.setattr(digest.urllib.request, "urlopen", fake_urlopen)
 
-    assert digest._send_email_once({"to": ["agent@example.com"]}, "s", "t", "h") == "messageId=m1 from=sender"
+    assert digest._send_email_once({}, "agent@example.com", "s", "t", "h") == "messageId=m1 from=sender"
 
     (req,) = sent
     assert req.full_url == "https://mail.example/exec"
     assert json.loads(req.data)["token"] == "token-from-env"
+    assert json.loads(req.data)["to"] == "agent@example.com"
 
 
 def test_macos_reads_the_keychain_even_when_the_environment_variable_is_set(env, monkeypatch):

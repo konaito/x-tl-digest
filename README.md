@@ -139,7 +139,7 @@ security add-generic-password -U -s claudecode-mail-proxy.token -a "$USER" -w '.
 
 On other systems, put the URL in `X_TL_DIGEST_MAIL_URL` and the token in `X_TL_DIGEST_MAIL_TOKEN` (see [Without the Keychain](#without-the-keychain)).
 
-Then set `enabled = true` and `to` under `[mail]` in `config.toml`. Set `to` to exactly one address from the API's `ALLOWED_TO`. Only an `ok: true` JSON response counts as sent. If sending fails (an `ok: false`, a non-JSON response, or a network error), the email is saved in `data/pending_mail/`, one line is posted to Discord, and the next run sends it again.
+Then set `enabled = true` under `[mail]` in `config.toml` and list the recipients in `to`. Use only addresses from the API's `ALLOWED_TO`. The API sends to one recipient per call, so when `to` has several addresses, the digest calls the API once for each address. Only an `ok: true` JSON response counts as sent. If sending to an address fails (an `ok: false`, a non-JSON response, or a network error), the other addresses still get the email. The email is saved in `data/pending_mail/` with the addresses it did not reach, one line is posted to Discord, and the next run sends it again to those addresses only.
 
 ### Posting to the web archive
 

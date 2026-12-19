@@ -84,7 +84,7 @@ Run `authorize` again whenever you change `oauthScopes` in `appsscript.json`.
 ## Connecting x-tl-digest
 
 1. Store the web app URL and the token on the x-tl-digest side, as described in [Sending email in the README](../README.md#sending-email).
-2. Under `[mail]` in `config.toml`, set `to` to exactly one address from `ALLOWED_TO`. The API sends to one recipient per call, so two addresses make every send fail.
+2. Under `[mail]` in `config.toml`, list addresses from `ALLOWED_TO` in `to`. The API sends to one recipient per call, so x-tl-digest calls it once for each address in `to`.
 
 ## Calling the API
 
