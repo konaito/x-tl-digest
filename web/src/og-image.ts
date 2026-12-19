@@ -335,12 +335,13 @@ export async function imagesForSources(urls: string[]): Promise<Map<string, stri
   const c = d1();
   const chunks: string[][] = [];
   for (let i = 0; i < unique.length; i += OG_LOOKUP_CHUNK) chunks.push(unique.slice(i, i + OG_LOOKUP_CHUNK));
-  const results = await c.batch<{ url: string; image_url: string }>(
+  const results = await c.batch<{ url: string; image_url: string | null; status: OgStatus }>(
     chunks.map((chunk) =>
       c
-        .prepare("SELECT url, image_url FROM source_images WHERE status = 'ok' AND url IN (SELECT value FROM json_each(?1)) LIMIT ?2")
+        .prepare("SELECT url, image_url, status FROM source_images WHERE url IN (SELECT value FROM json_each(?1)) LIMIT ?2")
         .bind(JSON.stringify(chunk), chunk.length),
     ),
   );
-  return new Map(results.flatMap((result) => result.results.map((row) => [row.url, row.image_url] as const)));
+  const rows = results.flatMap((result) => result.results);
+  return new Map(rows.flatMap((row) => (row.status === "ok" && row.image_url ? [[row.url, row.image_url] as const] : [])));
 }
