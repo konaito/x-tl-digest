@@ -246,7 +246,9 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     rec.check("3 送信の回: 見出しの件数が受け口の取得の回から出る", "取得 1回・4件（新規 4件）→ 判定通過 3件" in header, header)
     rec.check("3 送信の回: Workers AI の REST の token が合っている", all(r["auth_ok"] for r in stub.clef()))
     mails = [r["body"]["to"] for r in stub.of("/mail")]
-    rec.check("3 送信の回: メールを宛先ごとに送った", sorted(mails) == ["agent@example.com", "reader@example.com"], mails)
+    rec.check("3 送信の回: メールを宛先ごとに送り、届いた宛先には1回だけ送った",
+              sorted(set(mails)) == ["agent@example.com", "reader@example.com"]
+              and mails.count("agent@example.com") == 1, mails)
     rec.check("3 送信の回: 届かなかった宛先は警告の1行を出した",
               any("メール送信失敗" in w for w in warnings), warnings)
     data = send_input("after-send")
