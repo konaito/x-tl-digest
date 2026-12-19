@@ -252,15 +252,15 @@ echo "NEWS_API_TOKEN=$(openssl rand -hex 32)" > .env
 bunx vite    # http://127.0.0.1:5317
 ```
 
-自分の分を公開するときは、先に `web/void.lock.json` を消す。このファイルは作者の D1 を指しており、消してから初回のデプロイをすると新しい D1 ができる。そのうえで手元から1回デプロイし、token を入れる。
+自分の分を公開するときは、[web/void.config.ts](web/void.config.ts) の `DOMAIN` を自分の Cloudflare アカウントのゾーンにあるホスト名に書き換え、`web/void.lock.json` を消す。このファイルは作者の D1 を指しており、消してから初回のデプロイをすると新しい D1 ができる。そのうえで手元から1回デプロイし、token を入れる。
 
 ```sh
 cd web
-NEWS_DOMAIN=news.example.com CLOUDFLARE_ACCOUNT_ID=<アカウントの ID> bunx void deploy --platform cloudflare
+bunx void deploy --platform cloudflare
 bunx void secret put NEWS_API_TOKEN
 ```
 
-`NEWS_DOMAIN` には、同じ Cloudflare アカウントのゾーンにあるホスト名を入れる。入れないと workers.dev に出る。新しくできた `web/void.lock.json` をコミットすると、以後は `web/` を変えた `main` への push ごとに `.github/workflows/void-deploy.yml` がデプロイする。この workflow には、repo の secret の `CLOUDFLARE_API_TOKEN` と、repo の変数の `NEWS_DOMAIN` と `CLOUDFLARE_ACCOUNT_ID` が要る。
+新しくできた `web/void.lock.json` をコミットすると、以後は `web/` を変えた `main` への push ごとに `.github/workflows/void-deploy.yml` がデプロイする。この workflow には、repo の secret の `CLOUDFLARE_API_TOKEN` が要る。
 
 ## テスト
 

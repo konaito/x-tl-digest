@@ -2,18 +2,28 @@
   "version": 1,
   "source": {
     "name": "x-tl-digest-news",
-    "workers_dev": true,
+    "workers_dev": false,
     "preview_urls": false,
-    "routes": [],
+    "routes": [
+      {
+        "pattern": "news.konaito.com",
+        "custom_domain": true
+      }
+    ],
     "observability": {
       "enabled": true
     }
   },
   "resolved": {
     "name": "x-tl-digest-news",
-    "workers_dev": true,
+    "workers_dev": false,
     "preview_urls": false,
-    "routes": [],
+    "routes": [
+      {
+        "pattern": "news.konaito.com",
+        "custom_domain": true
+      }
+    ],
     "observability": {
       "enabled": true
     },
@@ -27,5 +37,5 @@
       }
     ]
   },
-  "text": "{\n  \"name\": \"x-tl-digest-news\",\n  \"workers_dev\": true,\n  \"preview_urls\": false,\n  \"routes\": [],\n  \"observability\": {\n    \"enabled\": true\n  },\n  \"account_id\": \"9b67e2ec0e2cf3359289e1fc860d3777\",\n  \"d1_databases\": [\n    {\n      \"binding\": \"DB\",\n      \"database_name\": \"x-tl-digest-news-db\",\n      \"database_id\": \"973b2c64-14b3-410a-865e-5c33e34b740e\",\n      \"migrations_dir\": \"./db/migrations\"\n    }\n  ]\n}\n"
+  "text": "{\n  \"name\": \"x-tl-digest-news\",\n  \"workers_dev\": false,\n  \"preview_urls\": false,\n  \"routes\": [\n    {\n      \"pattern\": \"news.konaito.com\",\n      \"custom_domain\": true\n    }\n  ],\n  \"observability\": {\n    \"enabled\": true\n  },\n  \"account_id\": \"9b67e2ec0e2cf3359289e1fc860d3777\",\n  \"d1_databases\": [\n    {\n      \"binding\": \"DB\",\n      \"database_name\": \"x-tl-digest-news-db\",\n      \"database_id\": \"973b2c64-14b3-410a-865e-5c33e34b740e\",\n      \"migrations_dir\": \"./db/migrations\"\n    }\n  ]\n}\n"
 }

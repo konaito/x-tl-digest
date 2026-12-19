@@ -254,15 +254,15 @@ echo "NEWS_API_TOKEN=$(openssl rand -hex 32)" > .env
 bunx vite    # http://127.0.0.1:5317
 ```
 
-To publish your own copy, delete `web/void.lock.json` first. It records the author's D1 database, and the first deploy without it creates a new one. Then deploy once from your machine and set the token:
+To publish your own copy, change `DOMAIN` in [web/void.config.ts](web/void.config.ts) to a host name in a zone on your Cloudflare account, and delete `web/void.lock.json`. The lock file records the author's D1 database, and the first deploy without it creates a new one. Then deploy once from your machine and set the token:
 
 ```sh
 cd web
-NEWS_DOMAIN=news.example.com CLOUDFLARE_ACCOUNT_ID=<your account id> bunx void deploy --platform cloudflare
+bunx void deploy --platform cloudflare
 bunx void secret put NEWS_API_TOKEN
 ```
 
-`NEWS_DOMAIN` must be a host name in a zone on the same Cloudflare account. Without it, the site goes to workers.dev. Commit the new `web/void.lock.json`. After that, `.github/workflows/void-deploy.yml` deploys on every push to `main` that changes `web/`. It needs the repository secret `CLOUDFLARE_API_TOKEN` and the repository variables `NEWS_DOMAIN` and `CLOUDFLARE_ACCOUNT_ID`.
+Commit the new `web/void.lock.json`. After that, `.github/workflows/void-deploy.yml` deploys on every push to `main` that changes `web/`. It needs the repository secret `CLOUDFLARE_API_TOKEN`.
 
 ## Tests
 
