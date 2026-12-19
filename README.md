@@ -325,7 +325,7 @@ Commit the new `web/void.lock.json`. After that, `.github/workflows/void-deploy.
 
 ### New issue notifications
 
-The site is a PWA that can be added to the home screen. Readers who turn on "新しい号の通知" on the front page get a Web Push notification when a new issue arrives. No sign-in is needed. On iPhone and iPad, notifications work only after adding the site to the home screen from Safari's share button and opening it from there (iOS 16.4 or later).
+The site is a PWA that can be added to the home screen. When a Chromium-based browser reports that the site can be installed, an "アプリとして入れる" (install as an app) button appears in the notification block on the front page. Readers who turn on "新しい号の通知" on the front page get a Web Push notification when a new issue arrives. No sign-in is needed. On iPhone and iPad, notifications work only after adding the site to the home screen from Safari's share button and opening it from there (iOS 16.4 or later).
 
 A notification goes out only for an issue that `POST /api/issues` stores for the first time, and only when its `sent_at` is within the last 6 hours. Re-posting the same `id`, or posting an old issue, sends nothing. The notification shows the issue's title and time and its first three headlines, and opens the issue's page.
 

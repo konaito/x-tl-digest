@@ -339,6 +339,20 @@ summary, button { cursor: pointer; }
 }
 .push-toggle:hover:enabled { border-color: var(--signal); color: var(--link); }
 .push-toggle:disabled { color: var(--quiet); cursor: default; }
+.install-row { grid-column: 1 / -1; justify-self: end; }
+.install-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+}
+.install-button:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* Original posts, sources and adjacent issues */
 .section { margin-top: 18px; }
