@@ -17,7 +17,9 @@ function isReport(value: unknown): value is Reply {
   const body = value as Partial<Reply> | null;
   return (
     body?.ok === true &&
-    [body.processed, body.ok_count, body.none_count, body.error_count, body.remaining].every((n) => Number.isInteger(n) && (n as number) >= 0)
+    [body.processed, body.ok_count, body.none_count, body.error_count, body.remaining].every((n) => Number.isInteger(n) && (n as number) >= 0) &&
+    typeof body.error_reasons === "object" &&
+    body.error_reasons !== null
   );
 }
 
@@ -36,7 +38,7 @@ async function main(): Promise<number> {
   }
   if (endpoint.protocol !== "https:" && endpoint.protocol !== "http:") usage("ベース URL は http か https にする");
 
-  const total = { processed: 0, ok_count: 0, none_count: 0, error_count: 0 };
+  const total = { processed: 0, ok_count: 0, none_count: 0, error_count: 0, error_reasons: {} as Record<string, number> };
   let failures = 0;
   for (let call = 1; call <= MAX_CALLS; call++) {
     if (call > 1) await sleep(WAIT_MS * 2 ** failures);
@@ -54,7 +56,7 @@ async function main(): Promise<number> {
       continue;
     }
     if (STOP_STATUSES.has(response.status)) {
-      console.error(`${call}回目: HTTP ${response.status} で止める。再試行しても直らない応答`);
+      console.error(`${call}回目: HTTP ${response.status} で止める。この応答は再試行しない`);
       return 1;
     }
     const body: unknown = await response.json().catch(() => undefined);
@@ -69,8 +71,9 @@ async function main(): Promise<number> {
     total.ok_count += body.ok_count;
     total.none_count += body.none_count;
     total.error_count += body.error_count;
+    for (const [reason, count] of Object.entries(body.error_reasons)) total.error_reasons[reason] = (total.error_reasons[reason] ?? 0) + count;
     console.log(
-      `${call}回目: processed=${body.processed} ok=${body.ok_count} none=${body.none_count} error=${body.error_count} remaining=${body.remaining}`,
+      `${call}回目: processed=${body.processed} ok=${body.ok_count} none=${body.none_count} error=${body.error_count} ${JSON.stringify(body.error_reasons)} remaining=${body.remaining}`,
     );
     if (body.remaining === 0) {
       console.log(`終わり: ${JSON.stringify(total)}`);

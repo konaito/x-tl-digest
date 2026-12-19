@@ -345,7 +345,7 @@ describe("号のソースの画像を取って置く", () => {
     });
     const issue = issueWith([topic([s("a"), s("b")]), topic([s("c"), s("d")]), topic([s("e"), s("f"), s("g")]), topic([])]);
     const report = await t.run(() => saveSourceImages(issue, fetch));
-    expect(report).toEqual({ processed: 5, ok_count: 2, none_count: 1, error_count: 2 });
+    expect(report).toEqual({ processed: 5, ok_count: 2, none_count: 1, error_count: 2, error_reasons: { http_403: 1, http_500: 1 } });
     expect(calls.map((c) => c.url).sort()).toEqual([s("a"), s("c"), s("d"), s("e"), s("f")]);
     expect(await rows()).toEqual([
       { url: s("a"), image_url: "https://img.example/a.png", status: "ok", attempts: 1 },
@@ -366,9 +366,9 @@ describe("号のソースの画像を取って置く", () => {
     await t.run(() => saveSourceImages(issue, first.fetch));
     expect(first.calls).toHaveLength(3);
     const again = site(pages);
-    expect(await t.run(() => saveSourceImages(issue, again.fetch))).toEqual({ processed: 0, ok_count: 0, none_count: 0, error_count: 0 });
+    expect(await t.run(() => saveSourceImages(issue, again.fetch))).toEqual({ processed: 0, ok_count: 0, none_count: 0, error_count: 0, error_reasons: {} });
     const later = issueWith([topic([s("c"), s("b")]), topic([s("b"), s("new")])], "2026-12-19-2001");
-    expect(await t.run(() => saveSourceImages(later, again.fetch))).toEqual({ processed: 0, ok_count: 0, none_count: 0, error_count: 0 });
+    expect(await t.run(() => saveSourceImages(later, again.fetch))).toEqual({ processed: 0, ok_count: 0, none_count: 0, error_count: 0, error_reasons: {} });
     expect(again.calls).toHaveLength(0);
     expect((await rows()).map((r) => r.attempts)).toEqual([1, 1, 1]);
   });
@@ -376,7 +376,7 @@ describe("号のソースの画像を取って置く", () => {
   test("同じ URL が2つのトピックにあっても1回だけ取りに行く", async () => {
     const { fetch, calls } = site({ "https://site.example/shared": og(IMG) });
     const issue = issueWith([topic(["https://site.example/shared"]), topic(["https://site.example/shared"])]);
-    expect(await t.run(() => saveSourceImages(issue, fetch))).toEqual({ processed: 1, ok_count: 1, none_count: 0, error_count: 0 });
+    expect(await t.run(() => saveSourceImages(issue, fetch))).toEqual({ processed: 1, ok_count: 1, none_count: 0, error_count: 0, error_reasons: {} });
     expect(calls).toHaveLength(1);
   });
 
@@ -395,7 +395,7 @@ describe("号のソースの画像を取って置く", () => {
   test("断る URL は取りに行かずに error として置く", async () => {
     const { fetch, calls } = site({ "https://site.example/b": og(IMG) });
     const issue = issueWith([topic(["http://127.0.0.1/a", "https://site.example/b"])]);
-    expect(await t.run(() => saveSourceImages(issue, fetch))).toEqual({ processed: 2, ok_count: 1, none_count: 0, error_count: 1 });
+    expect(await t.run(() => saveSourceImages(issue, fetch))).toEqual({ processed: 2, ok_count: 1, none_count: 0, error_count: 1, error_reasons: { blocked_url: 1 } });
     expect(calls.map((c) => c.url)).toEqual(["https://site.example/b"]);
   });
 });
@@ -431,7 +431,7 @@ describe("埋め戻し", () => {
     expect(fetched).toHaveLength(45);
 
     const done = await t.run(() => backfillSourceImages(fetch));
-    expect(done).toEqual({ processed: 0, ok_count: 0, none_count: 0, error_count: 0, remaining: 0 });
+    expect(done).toEqual({ processed: 0, ok_count: 0, none_count: 0, error_count: 0, error_reasons: {}, remaining: 0 });
     expect(calls).toHaveLength(45);
   });
 
@@ -440,7 +440,14 @@ describe("埋め戻し", () => {
     await t.run(() => upsertIssue(issueWith(urls.map((url) => topic([url])))));
     const { fetch, calls } = site(Object.fromEntries(urls.map((url) => [url, og(IMG)])));
     const report = await t.run(() => backfillSourceImages(fetch));
-    expect(report).toEqual({ processed: OG_BACKFILL_SOURCES, ok_count: OG_BACKFILL_SOURCES, none_count: 0, error_count: 0, remaining: 30 - OG_BACKFILL_SOURCES });
+    expect(report).toEqual({
+      processed: OG_BACKFILL_SOURCES,
+      ok_count: OG_BACKFILL_SOURCES,
+      none_count: 0,
+      error_count: 0,
+      error_reasons: {},
+      remaining: 30 - OG_BACKFILL_SOURCES,
+    });
     expect(calls).toHaveLength(OG_BACKFILL_SOURCES);
   });
 });

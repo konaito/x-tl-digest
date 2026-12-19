@@ -17,7 +17,13 @@ export const OG_LOOKUP_CHUNK = 100;
 export type SourceFetch = (url: string, init: RequestInit) => Promise<Response>;
 export type OgStatus = "ok" | "none" | "error";
 export type OgResult = { status: "ok"; imageUrl: string } | { status: "none" } | { status: "error"; reason: string };
-export type SourceImageReport = { processed: number; ok_count: number; none_count: number; error_count: number };
+export type SourceImageReport = {
+  processed: number;
+  ok_count: number;
+  none_count: number;
+  error_count: number;
+  error_reasons: Record<string, number>;
+};
 export type BackfillReport = SourceImageReport & { remaining: number };
 
 const IMAGE_KEYS = ["og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src"];
@@ -249,12 +255,15 @@ function upsertStatement(results: Map<string, OgResult>, now: string): D1Prepare
 }
 
 function reportOf(results: Map<string, OgResult>): SourceImageReport {
-  const statuses = [...results.values()].map((result) => result.status);
+  const values = [...results.values()];
+  const errorReasons: Record<string, number> = {};
+  for (const result of values) if (result.status === "error") errorReasons[result.reason] = (errorReasons[result.reason] ?? 0) + 1;
   return {
-    processed: statuses.length,
-    ok_count: statuses.filter((status) => status === "ok").length,
-    none_count: statuses.filter((status) => status === "none").length,
-    error_count: statuses.filter((status) => status === "error").length,
+    processed: values.length,
+    ok_count: values.filter((result) => result.status === "ok").length,
+    none_count: values.filter((result) => result.status === "none").length,
+    error_count: values.filter((result) => result.status === "error").length,
+    error_reasons: errorReasons,
   };
 }
 
