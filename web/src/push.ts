@@ -19,7 +19,8 @@ export type PushConfig = { publicKey: string; privateKey: string; subject: strin
 export type PushEnv = { VAPID_PUBLIC_KEY?: string; VAPID_PRIVATE_KEY?: string; PUSH_TEST_RECEIVER?: string };
 export type Subscription = { endpoint: string; p256dh: string; auth: string };
 export type Notice = { title: string; body: string; url: string; tag: string };
-export type PushReport = { attempted: number; sent: number; removed: number; failed: number };
+export type PushReport = { attempted: number; sent: number; removed: number; failed: number; outcomes: Record<string, number> };
+type Outcome = number | "payload_error" | "fetch_error";
 export type PushFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -166,15 +167,20 @@ async function removeSubscriptions(endpoints: string[]): Promise<void> {
     .run();
 }
 
-async function deliver(subscription: Subscription, notice: Notice, config: PushConfig, fetcher: PushFetch): Promise<number> {
+async function deliver(subscription: Subscription, notice: Notice, config: PushConfig, fetcher: PushFetch): Promise<Outcome> {
+  let payload: Awaited<ReturnType<typeof buildPushPayload>>;
   try {
-    const payload = await buildPushPayload(
+    payload = await buildPushPayload(
       { data: JSON.stringify(notice), options: { ttl: PUSH_TTL_SECONDS, urgency: "normal" } },
       { endpoint: subscription.endpoint, expirationTime: null, keys: { p256dh: subscription.p256dh, auth: subscription.auth } },
       { subject: config.subject, publicKey: config.publicKey, privateKey: config.privateKey },
     );
-    const headers: Record<string, string> = { ...payload.headers };
-    if (config.receiver) headers["x-push-endpoint"] = subscription.endpoint;
+  } catch {
+    return "payload_error";
+  }
+  const headers: Record<string, string> = { ...payload.headers };
+  if (config.receiver) headers["x-push-endpoint"] = subscription.endpoint;
+  try {
     const response = await fetcher(config.receiver ?? subscription.endpoint, {
       method: "POST",
       headers,
@@ -183,7 +189,7 @@ async function deliver(subscription: Subscription, notice: Notice, config: PushC
     });
     return response.status;
   } catch {
-    return 0;
+    return "fetch_error";
   }
 }
 
@@ -191,19 +197,21 @@ export async function sendNotice(notice: Notice, config: PushConfig, fetcher: Pu
   const subscriptions = await listSubscriptions();
   const queue = [...subscriptions];
   const gone: string[] = [];
+  const outcomes: Record<string, number> = {};
   let sent = 0;
   let failed = 0;
   const worker = async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
-      const status = await deliver(next, notice, config, fetcher);
-      if (status >= 200 && status < 300) sent++;
-      else if (status === 404 || status === 410) gone.push(next.endpoint);
+      const outcome = await deliver(next, notice, config, fetcher);
+      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+      if (typeof outcome === "number" && outcome >= 200 && outcome < 300) sent++;
+      else if (outcome === 404 || outcome === 410) gone.push(next.endpoint);
       else failed++;
     }
   };
   await Promise.all(Array.from({ length: Math.min(PUSH_CONCURRENCY, subscriptions.length) }, worker));
   if (gone.length > 0) await removeSubscriptions(gone);
-  const report = { attempted: subscriptions.length, sent, removed: gone.length, failed };
+  const report = { attempted: subscriptions.length, sent, removed: gone.length, failed, outcomes };
   console.log(JSON.stringify({ push: { tag: notice.tag, ...report } }));
   return report;
 }

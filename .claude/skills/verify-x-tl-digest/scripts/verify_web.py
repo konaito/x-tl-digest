@@ -4,7 +4,7 @@ web-local: web/ の git が知っているファイルだけを使い捨ての�
            作り物の号を POST し、各画面と出口を確かめる。本番と、web/.void の手元の D1 と、5317 の dev サーバーには触らない。
            通知は push_receiver.ts の受け口に向け、本物の push のサービスには送らない。
 web-prod:  https://news.konaito.com を読むだけ。POST は、本文 {} を /api/issues へ token なしと違う token で2回、
-           /api/push/subscriptions へ1回だけ送る。どれも形の誤りか認証で止まり、行を作らない。
+           /api/push/subscriptions へ POST の1回と、登録の無い endpoint の DELETE の1回を送る。どれも行を作らない。
            リダイレクトは追わずに 301 と Location を見る。
            Keychain の token は読まない。
 """
@@ -1558,6 +1558,11 @@ def check_prod_push(rec: Recorder, summary: dict) -> None:
     want = 400 if key.status == 200 else 503
     resp = push_call(rec, "push subscribe {}", "POST", b"{}")
     expect(rec, f"POST /api/push/subscriptions（本文 {{}}。key が {key.status} なので {want}）", resp, want, "application/json")
+    missing = json.dumps({"endpoint": f"https://fcm.googleapis.com/fcm/send/xtl-verify-missing-{secrets.token_hex(8)}"}).encode()
+    resp = push_call(rec, "push unsubscribe missing", "DELETE", missing)
+    expect(rec, "DELETE /api/push/subscriptions（登録の無い endpoint。D1 の push_subscriptions を引く）", resp, 200, "application/json")
+    rec.check("DELETE /api/push/subscriptions（登録の無い endpoint）: deleted が false",
+              resp.status == 200 and resp.json().get("deleted") is False, resp.body[:200].decode(errors="replace"))
 
 
 def run_prod(repo: Path, evid: Path) -> int:
@@ -1567,7 +1572,7 @@ def run_prod(repo: Path, evid: Path) -> int:
     rec = Recorder(evid, PROD_BASE)
     (evid / "command.txt").write_text(
         f"GET {PROD_BASE} の各ページと出口。POST /api/issues は token なしと実行ごとの乱数の token で、本文 {{}} の2回。"
-        "POST /api/push/subscriptions は本文 {} の1回。Keychain の token は読まない\n")
+        "POST /api/push/subscriptions は本文 {} の1回、DELETE は登録の無い endpoint の1回。Keychain の token は読まない\n")
     try:
         guarded(rec, lambda: drive_prod(rec, summary, session))
     finally:

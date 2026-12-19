@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createTestEnv, type TestEnv } from "void/testing";
 import type { Issue } from "../src/issue";
 import { PUSH_FRESH_HOURS, PUSH_SUBSCRIPTIONS_MAX, PUSH_TTL_SECONDS } from "../src/limits";
@@ -13,6 +13,7 @@ import {
   parseSubscription,
   pushConfig,
   saveSubscription,
+  sendNotice,
   shouldNotify,
 } from "../src/push";
 import { upsertIssue } from "../src/store";
@@ -304,6 +305,19 @@ describe("新しい号の通知を送る", () => {
     expect(await endpoints()).toEqual([broken.endpoint, offline.endpoint, ok.endpoint].sort());
   });
 
+  test("送った結果を状態コードごとに数え、暗号化の失敗と通信の失敗を分ける", async () => {
+    const ok = await newSubscriber(`${FCM}ok`);
+    const gone = await newSubscriber(`${FCM}gone`);
+    const forbidden = await newSubscriber("https://web.push.apple.com/forbidden");
+    const offline = await newSubscriber(`${FCM}offline`);
+    await subscribe(ok, gone, forbidden, offline);
+    const { fetch } = recorder({ [gone.endpoint]: 410, [forbidden.endpoint]: 403, [offline.endpoint]: "throw" });
+    const report = await t.run(() => sendNotice(noticeFor(issueAt(jst(now))), config, fetch));
+    expect(report).toEqual({ attempted: 4, sent: 1, removed: 1, failed: 2, outcomes: { "201": 1, "410": 1, "403": 1, fetch_error: 1 } });
+    const broken = await t.run(() => sendNotice(noticeFor(issueAt(jst(now))), { ...config, privateKey: "AAAA" }, fetch));
+    expect(broken.outcomes).toEqual({ payload_error: 3 });
+  });
+
   test("試験の受け口があれば、暗号化はもとの endpoint で行い、送り先だけを替える", async () => {
     const a = await newSubscriber(`${FCM}a`);
     await subscribe(a);
@@ -323,5 +337,15 @@ describe("号の保存が初めてかの判定", () => {
     const issue = issueAt("2026-12-19T10:01:28+09:00");
     expect(await store(issue)).toBe(true);
     for (let i = 0; i < 5; i++) expect(await store(issue)).toBe(false);
+  });
+  test("同じ時刻に同じ id を2回保存しても、2回目は created にならない", async () => {
+    setSystemTime(new Date("2026-12-20T00:00:00.000Z"));
+    try {
+      const issue = issueAt("2026-12-19T10:01:28+09:00");
+      expect(await store(issue)).toBe(true);
+      expect(await store(issue)).toBe(false);
+    } finally {
+      setSystemTime();
+    }
   });
 });

@@ -51,7 +51,7 @@ Preconditions:
 - **トップとバックナンバーを見る。** `/` の section が `/api/issues` の先頭2号で、各 section の `data-topic-count` と article が `.json` のトピックの数と合い、posts と sources が無いことを見る。`/archive` に以前の `/` の一覧の判定を当て、`/?before=<最新の id>` が 301 で `/archive?before=<最新の id>` に移ることを見る。
 - **キーワードを見る。** `/keywords` が 200 で `data-page=keywords` になり、語の並びと href の形が取り決めどおりであることを見る。`/api/keywords?limit=5` の形と、5語以下であることを見る。本番の語の数は決まらないので、件数の値は比べない。
 - **スクショを見る。** `front`、`archive`、`keywords`、`issue-latest` を幅390と1280で撮る。
-- **PWA と通知の口を見る。** manifest、アイコン、`/sw.js`、トップの head の manifest の link、通知の欄を手元と同じ判定で見る。headless のブラウザで service worker の登録も見る。`GET /api/push/key` は 200 か 503 を受け、状態コードを `summary.json` の `push_key_status` に残す。200 なら publicKey が65バイトの非圧縮の点であることを見る。`POST /api/push/subscriptions` には本文 `{}` だけを送る。key が 200 なら 400、それ以外なら 503 を期待する。正しい形の購読は送らない。
+- **PWA と通知の口を見る。** manifest、アイコン、`/sw.js`、トップの head の manifest の link、通知の欄を手元と同じ判定で見る。headless のブラウザで service worker の登録も見る。`GET /api/push/key` は 200 か 503 を受け、状態コードを `summary.json` の `push_key_status` に残す。200 なら publicKey が65バイトの非圧縮の点であることを見る。`POST /api/push/subscriptions` には本文 `{}` だけを送る。key が 200 なら 400、それ以外なら 503 を期待する。正しい形の購読は送らない。登録の無い endpoint を `DELETE` し、200 と `deleted: false` を見る。形の検査を通った後に D1 の `push_subscriptions` を引くので、デプロイでマイグレーションが当たったかが分かる。行は作らない。
 - **401 を見る。** token なしと違う token の `POST /api/issues` が 401 になることを見る。本文は `{}` なので、認証が誤って通っても 400 で終わり、号は作られない。`/api/state` の7口も、token なしと実行ごとの乱数で 401 になることを見る。本文は `{}` で、token の確認は D1 より前なので、本番の受け口の表には届かない。
 
 ## Gotchas

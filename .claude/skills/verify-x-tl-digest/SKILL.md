@@ -14,7 +14,7 @@ x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号
 - 本体の checkout の `config.toml` と `data/digest.sqlite` を写したり読んだりしない。本番の写しで、公開の repo に入れてはいけない値を含む。
 - 本番機に ssh で入らない。
 - 本番の Web 版に正しい token で `POST /api/issues` を送らない。号を消す API が無く、作り物が公開ページに残る。Keychain の `x-tl-digest.news-token` も読まない。
-- 本番の `POST /api/push/subscriptions` に正しい形の購読を送らない。本番の号が載るたびに、その endpoint へ通知を送ることになる。送ってよいのは本文 `{}` だけである。
+- 本番の `POST /api/push/subscriptions` に正しい形の購読を送らない。本番の号が載るたびに、その endpoint へ通知を送ることになる。送ってよいのは本文 `{}` だけである。`DELETE /api/push/subscriptions` は、台本が毎回作る登録の無い endpoint だけに送る。
 - 本番の `/api/state` に正しい token で書き込まない。送信の回と投稿と取得の回には消す口が無く、`last_send` と集計の境目に残る。Keychain の `x-tl-digest.state-token` も読まない。
 - `web/` の中で `bunx vite` や `bunx void db migrate` を走らせない。5317 の dev サーバーと `web/.void` の手元の D1 は、`web/` を直している人のものである。`void db migrate --remote` と `void deploy` も使わない。
 - `agent-browser close --all` と `--cdp 9333` は使わない。台本は実行ごとの新しいセッション名で開き、そのセッションだけを閉じる。
@@ -54,7 +54,7 @@ x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号
 
 ### Web 版の本番（`web-prod`）
 
-起動するものは無い。https://news.konaito.com に GET を送る。ほかに送るのは、token なしと違う token の `POST /api/issues` と、`POST /api/push/subscriptions` である。どれも本文は `{}` にする。1回に約15秒かかる（2026-12-19 に1回測った）。通知の版が本番に出る前は、service worker の登録を20秒待って諦めるので、2026-12-20 の1回は35秒だった。
+起動するものは無い。https://news.konaito.com に GET を送る。ほかに送るのは、token なしと違う token の `POST /api/issues` と、`POST /api/push/subscriptions` である。どれも本文は `{}` にする。`DELETE /api/push/subscriptions` は、登録の無い endpoint で1回送る。1回に約15秒かかる（2026-12-19 に1回測った）。通知の版が本番に出る前は、service worker の登録を20秒待って諦めるので、2026-12-20 の1回は35秒だった。
 
 ## Doctor
 
@@ -85,7 +85,7 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-prod
 ```
 
 - `web-local`: 空の D1 でトップ、`/archive`、`/keywords`、`/api/keywords` を見る。作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件。トピックの語つき）を POST し、401、400、201、200（上書き）を見る。そのあとトップ（最新2号）、`/archive`、号のページ、出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API、キーワード索引、語ごとのページ、`/api/keywords` を見て、幅390と1280でスクショを撮る。38件を足して41号にし、`/archive` のページ送り、feed の20件、`/?before=` の 301、top-keywords の20語、`/api/keywords` の limit を見る。最後に、捨てる語を含む号を送り、整えて受け取ることを見る。通知と PWA の項目は次のとおりである。号を送る前に、通知の口（`/api/push/key` と `/api/push/subscriptions`）の 200、201、400、413 を見て、受け口に購読5件を登録する。トップの head と通知の欄、manifest、アイコン、`/sw.js` を見て、headless のブラウザで service worker の登録を見る。いちばん最後に `sent_at` が今の号を送り、受け口に届いた通知を復号して数える。約590項目ある（2026-12-20 に591項目だった。うち通知と PWA は69項目）。
-- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、トップの最新2号、`/archive` とページ送り、`/?before=` の 301、`/keywords`、`/api/keywords?limit=5`、各画面と出口の状態コードと content-type、data 属性、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。2026-12-20 のデプロイ前の本番では173項目だった。トップに section が無かったため、号ごとの項目が出ていない。キーワードの版のデプロイ後は192項目だった（2026-12-20 に1回測った）。本番の号の数でも項目の数が少し変わる。本番が新しい構造にデプロイされる前は、新しい項目が FAIL になる。PWA と通知の項目（manifest、アイコン、`/sw.js`、head の manifest の link、通知の欄、service worker の登録、`/api/push/key` の 200 か 503、`{}` の購読の 400 か 503）も、通知の版が本番に出る前は FAIL になる。通知の版が本番に出る前の 2026-12-20 の本番では212項目だった。既存の192項目は全部 PASS し、足した20項目のうち19項目が FAIL した。PASS したのは、ブラウザでトップを開けた1項目だけである。
+- `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、トップの最新2号、`/archive` とページ送り、`/?before=` の 301、`/keywords`、`/api/keywords?limit=5`、各画面と出口の状態コードと content-type、data 属性、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。2026-12-20 のデプロイ前の本番では173項目だった。トップに section が無かったため、号ごとの項目が出ていない。キーワードの版のデプロイ後は192項目だった（2026-12-20 に1回測った）。本番の号の数でも項目の数が少し変わる。本番が新しい構造にデプロイされる前は、新しい項目が FAIL になる。PWA と通知の項目（manifest、アイコン、`/sw.js`、head の manifest の link、通知の欄、service worker の登録、`/api/push/key` の 200 か 503、`{}` の購読の 400 か 503、登録の無い endpoint の解除の 200 と `deleted: false`）も、通知の版が本番に出る前は FAIL になる。通知の版が本番に出る前の 2026-12-20 の本番では212項目だった。既存の192項目は全部 PASS し、足した20項目のうち19項目が FAIL した。PASS したのは、ブラウザでトップを開けた1項目だけである。
 - `web-local` と `web-prod` には `--fake-claude` を付けない。付けると引数の誤りで止まる。
 
 ```sh
