@@ -496,3 +496,39 @@ def test_web_token_service_name_comes_from_the_config(env, web, monkeypatch):
     assert env.run() == 0
 
     assert services == [digest.WEBHOOK_SERVICE, "my.news-token"] and len(web.posts) == 1
+
+
+# --- メールの末尾の Web 版へのリンク ---
+
+
+@pytest.mark.parametrize("web_cfg, expected", [
+    ({"enabled": True, "endpoint": "https://news.example.com/api/issues"}, "https://news.example.com"),
+    ({"enabled": True, "endpoint": "http://127.0.0.1:9/api/issues"}, "http://127.0.0.1:9"),
+    ({"enabled": False, "endpoint": "https://news.example.com/api/issues"}, None),
+    ({"enabled": True, "endpoint": "news.example.com/api/issues"}, None),
+    ({}, None),
+])
+def test_site_url_is_the_origin_of_the_endpoint(web_cfg, expected):
+    assert digest.web_site_url(web_cfg) == expected
+
+
+@pytest.mark.parametrize("language, label", [("ja", "Web 版とバックナンバー"), ("en", "Web edition and back issues")])
+def test_mail_ends_with_a_link_to_the_web_edition(env, claude, web, language, label):
+    env.cfg["language"] = language
+
+    assert collect_then_send(env) == 0
+
+    _, body_text, body_html = env.mails[0]
+    assert body_text.rstrip().splitlines()[-1] == f"{label}: https://news.example.com"
+    link = body_html.rindex('href="https://news.example.com"')
+    assert link > body_html.rindex("見出しB") and link > body_html.rindex("https://example.com/a")
+    assert body_html.count("news.example.com/api") == 0
+
+
+def test_mail_has_no_web_link_when_web_is_disabled(env, claude):
+    env.cfg["web"] = {"enabled": False, "endpoint": ENDPOINT}
+
+    assert collect_then_send(env) == 0
+
+    _, body_text, body_html = env.mails[0]
+    assert "news.example.com" not in body_text and "news.example.com" not in body_html

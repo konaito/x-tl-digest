@@ -4,7 +4,8 @@
     uv run python tools/email_to_issues.py mails/*.eml > issues.jsonl
 
 1ファイルにつき1行の JSON を書く。形が想定と違うファイルがあれば、何も書かずに終了コード 1 で止まる。
-読めるのは digest.py の build_email が作った HTML だけ。日付行の時刻は --timezone の時刻帯で読む。
+読めるのは、メールの見た目を Web 版にそろえる前（#29 より前）の digest.py の build_email が作った HTML だけ。
+それ以後の号は、送信の回が Web 版に直接載せる。日付行の時刻は --timezone の時刻帯で読む。
 """
 
 import argparse

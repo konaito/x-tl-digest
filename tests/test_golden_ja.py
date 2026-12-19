@@ -1,7 +1,7 @@
 """新しいキーの無い config.toml で、外に出る文字列が変わっていないことを確かめる。
 
 tests/golden/ja/ の期待値は、言語と時刻帯の設定を入れる前のコード（105562f）で RECORD_GOLDEN=1 を付けて記録した。
-日本語の出力を意図して変えるときだけ記録し直す。config は 105562f の config.example.toml をそのまま使う。
+日本語の出力を意図して変えるときだけ記録し直す。mail.html と mail.txt は、メールの見た目を Web 版にそろえた #29 で記録し直した。config は 105562f の config.example.toml をそのまま使う。
 """
 
 import fcntl
