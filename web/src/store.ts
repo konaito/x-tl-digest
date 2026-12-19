@@ -2,7 +2,7 @@ import { issues } from "@schema";
 import { asc, db, desc, eq, gt, lt, sql } from "void/db";
 import { type Issue, issueFromBody, keywordKey, searchTextOf } from "./issue";
 import { SEARCH_LIMIT } from "./limits";
-import { escapeLike, snippet } from "./search";
+import { snippet } from "./search";
 
 export type IssueSummary = {
   id: string;
@@ -115,11 +115,11 @@ export async function latestIssues(limit: number): Promise<Issue[]> {
 }
 
 export async function searchIssues(query: string): Promise<Issue[]> {
-  const pattern = `%${escapeLike(query.toLowerCase())}%`;
+  // D1 の LIKE のパターン長を超える日本語も、保存時と同じ小文字で部分一致させる。
   const rows = await db
     .select({ body: issues.body })
     .from(issues)
-    .where(sql`${issues.searchText} LIKE ${pattern} ESCAPE '\\'`)
+    .where(sql`instr(${issues.searchText}, ${query.toLowerCase()}) > 0`)
     .orderBy(desc(issues.id))
     .limit(SEARCH_LIMIT);
   return rows.map((row) => issueFromBody(row.body));

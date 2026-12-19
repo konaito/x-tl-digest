@@ -2,10 +2,6 @@ import type { Issue } from "./issue";
 
 const SNIPPET_LENGTH = 120;
 
-export function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
-}
-
 export function snippet(text: string): string {
   return text.length > SNIPPET_LENGTH ? `${text.slice(0, SNIPPET_LENGTH)}…` : text;
 }

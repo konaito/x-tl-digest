@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 140" fill="#222a36">
+  <title>東京の朝と夕</title>
+  <defs>
+    <pattern id="lights" width="6" height="5" patternUnits="userSpaceOnUse">
+      <path fill="#fff" d="M1 1h2v1H1z"/>
+    </pattern>
+    <pattern id="floors" width="4" height="4" patternUnits="userSpaceOnUse">
+      <path stroke="#fff" d="M0 1h4"/>
+    </pattern>
+    <pattern id="dots" width="3" height="3" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r=".7"/>
+    </pattern>
+    <g id="town">
+      <path d="M0 50V34h7v-4h9v7h4V20h2v-4h5v4h6v15h5V25h10v-9h14v16h6v-5h8v11h4V19h3v-2h5v2h5v7h9v13h4V22h3v-5h9v5h3v13h3V11h5V8h4v3h3v24h9V24h9v4h6V17h7v-4h6v4h3v18h4V24h10v-3h6v8h4v21z"/>
+      <path fill="url(#lights)" d="M20 21h10v26H20zm28-3h12v28H48zm34 2h7v23h-7zm27 5h11v21h-11zm17-12h7v26h-7zm34 5h12v30h-12z"/>
+      <path stroke="currentColor" d="M23 17V9m60 10V8m31 12V9m50 9V6"/>
+    </g>
+    <g id="bird" fill="none" stroke="#222a36" stroke-width="1.6">
+      <path d="M0 0q6 0 9 5 1-6 8-8"/>
+    </g>
+  </defs>
+  <style>
+    #morning {display:none}
+    #morning:target {display:inline}
+    #morning:target + #evening {display:none}
+  </style>
+  <g id="morning">
+    <circle fill="#ff602f" cx="297" cy="55" r="33"/>
+    <use href="#bird" x="125" y="52"/>
+    <use href="#bird" transform="translate(150 43) scale(.75)"/>
+    <path fill="none" stroke="#ff602f" stroke-width="2" d="M297 9v-7m22 13 4-7m11 21 6-4m-84 5-7-4m24-10-4-7"/>
+  </g>
+  <g id="evening">
+    <circle fill="#fa4b21" cx="365" cy="85" r="52"/>
+    <path fill="#fff" d="M286 77h60v2h-60zm14 5h68v1h-68zm83 6h48v3h-48zm-17 7h60v1h-60z"/>
+    <use href="#bird" x="233" y="36"/>
+    <use href="#bird" transform="translate(257 27) scale(.8)"/>
+    <use href="#bird" transform="translate(275 42) scale(.65)"/>
+  </g>
+  <!-- Ridgelines and snow on Fuji -->
+  <path fill="#e2e5e8" d="m0 140 58-13 54-14 16 3 48-13 38 9 61-11 65 11 23-8 62-5 39 7 69-21 86 20 61-13v48z"/>
+  <path fill="#adb4bc" d="M16 140q62-14 100-33l14-6 19-11 13-10 13-10 6-5 10 1 7-2 6 4 10 9 22 13 22 10 14 4q44 14 80 20v16z"/>
+  <path fill="#fff" d="m121 106 43-26 17-14 10 1 7-2 23 19 25 13-21-8-15-8 10 12-20-15 4 10-12-14-7 19-1-12-11 13 4-15-19 19 7-13-23 15 10-10z"/>
+  <path fill="url(#dots)" d="m62 140 92-43 28-21-10 24 14-9-4 20 20-8 62 37z"/>
+  <path fill="none" stroke="#afb5bd" stroke-width="1.2" d="M39 102h75m-34-5h22m105 3h78m-59 4h71m-12-26h25m116-22h37m-24 4h45m67 13h68m-59-4h27"/>
+  <!-- Far side of the bay -->
+  <g color="#9ba3ad" fill="currentColor">
+    <use href="#town" transform="translate(91 111) scale(.86 .6)"/>
+    <use href="#town" transform="translate(250 101) scale(1 .8)"/>
+    <use href="#town" transform="translate(436 92) scale(1.25 1)"/>
+  </g>
+  <path fill="#636e79" d="M238 140V98h10v-5h6v5h4v25h27V87h4v-5h10v5h5v39h57V99h10v-4h9v24h38V81h2V66h6v15h6v42h35V88h4v-7h9v7h6v34h57V97h12v-8h8v9h6v22h56V74h17v55h17V93h14v47z"/>
+  <path fill="url(#floors)" d="M286 89h13v32h-13zm134-6h10v38h-10zm205-6h11v42h-11z"/>
+  <!-- Broadcast tower -->
+  <g transform="translate(515 0)">
+    <g stroke="#ed4421" fill="none">
+      <path stroke-width="2" d="M0 4v39"/>
+      <path stroke-width="4" d="M0 19v23"/>
+      <path stroke="#fff" stroke-width="4" d="M0 23v4m0 5v4"/>
+      <path stroke-width="3.2" d="M-1 37Q-4 108-31 140M1 37Q4 108 31 140"/>
+      <path stroke-width="1.7" d="m-3 56 8 12-12 11 18 14-24 13 33 13m-17-63-8 12L7 79l-18 14 24 13-33 13m8-19h24m-28 11h32"/>
+      <path stroke-width="4" d="M-22 126q22-32 44 0"/>
+    </g>
+    <path fill="#ef4923" d="M-5 42H5l-1 8h-8zm-8 41h26l-2 10h-22z"/>
+    <path d="M-12 85h24v4h-24zm7-42H5v3H-5z"/>
+    <path fill="url(#lights)" d="M-12 85h24v4h-24z"/>
+  </g>
+  <!-- Near skyline and the elevated train line -->
+  <use href="#town" transform="translate(171 120) scale(.8 .4)"/>
+  <use href="#town" transform="translate(301 104) scale(1 .74)"/>
+  <use href="#town" transform="translate(489 107) scale(1 .7)"/>
+  <path d="M307 140V98h12v-5h8v5h5v42zm96 0V94h25v46zm47 0V76l15-5v69zm90 0V86h18v54zm35 0V63h5v-5h9v5h4v77zm22 0V81h19v59zm46 0V60h4v-6h7v6h4v80zm23 0v-38h14v38z"/>
+  <path fill="url(#lights)" d="M310 100h18v28h-18zm95-5h21v41h-21zm136-7h15v41h-15zm36-23h12v72h-12zm69-1h8v66h-8z"/>
+  <path fill="url(#floors)" d="M451 77h10v60h-10zm148 6h14v51h-14z"/>
+  <path stroke="#222a36" d="M584 63V45m4 18V52m62 6V39m-32 76V97"/>
+  <path d="m50 140 337-17v5L50 141zm95-4h4v4h-4zm47-2h5v6h-5zm52-3h5v9h-5zm55-3h5v12h-5z"/>
+  <path d="m120 135 10-6 86-4 9 5z"/>
+  <path stroke="#fff" stroke-dasharray="4 3" stroke-width="2" d="m131 132 84-4"/>
+</svg>
