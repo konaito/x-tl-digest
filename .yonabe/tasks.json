@@ -1,0 +1,26 @@
+{
+  "tasks": {
+    "send": {
+      "command": ["uv", "run", "--frozen", "digest.py", "--state", "remote"],
+      "cwd": ".",
+      "timeoutMinutes": 20,
+      "env": [
+        "X_TL_DIGEST_CONFIG",
+        "X_TL_DIGEST_DISCORD_WEBHOOK",
+        "X_TL_DIGEST_MAIL_URL",
+        "X_TL_DIGEST_MAIL_TOKEN",
+        "X_TL_DIGEST_WEB_TOKEN",
+        "X_TL_DIGEST_STATE_TOKEN",
+        "X_TL_DIGEST_CF_AI_TOKEN"
+      ],
+      "claude": true
+    },
+    "send-dry-run": {
+      "command": ["uv", "run", "--frozen", "digest.py", "--state", "remote", "--dry-run"],
+      "cwd": ".",
+      "timeoutMinutes": 20,
+      "env": ["X_TL_DIGEST_CONFIG", "X_TL_DIGEST_STATE_TOKEN", "X_TL_DIGEST_CF_AI_TOKEN"],
+      "claude": true
+    }
+  }
+}

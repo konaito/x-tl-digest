@@ -18,6 +18,8 @@ discord_webhook = "x-tl-digest.discord-webhook"
 mail_url = "claudecode-mail-proxy.url"
 mail_token = "claudecode-mail-proxy.token"
 web_token = "x-tl-digest.news-token"
+state_token = "x-tl-digest.state-token"
+cf_ai_token = "x-tl-digest.cf-ai-token"
 
 [fetch]
 # おすすめTLを何ページ取るか。1ページはおよそ20件。取得だけの回も送信の回も、1回にこのページ数を取る。
@@ -30,6 +32,7 @@ impersonate = "chrome124"
 [clef]
 model = "@cf/cloudflare/clef"
 # Workers AI を使う Cloudflare のアカウントID。空なら cf CLI の既定のアカウントを使う。
+# --state remote の送信の回は cf を使わず Workers AI の REST で判定するので、ここが要る。
 account_id = ""
 concurrency = 8
 # is_tech と worth の両方がしきい値以上なら要約の候補にする。
@@ -86,3 +89,15 @@ to = ["agent@example.com"]
 enabled = false
 # 受け取り API の URL。例: "https://news.example.com/api/issues"。enabled = true で空なら、digest.py は何もせずに止まる。
 endpoint = ""
+
+# 状態の受け口。取得の回と送信の回を別の台で動かすときだけ使う（README の「取得と送信を別の台で動かす」）。
+# この節があると、取得の回（--collect）は終わりに取った行と回の結果を受け口に送る。
+# 送信の回を --state remote で動かすと、取得をせずに受け口から行を読み、判定、要約、送信をする。
+# token は Keychain の x-tl-digest.state-token か、環境変数 X_TL_DIGEST_STATE_TOKEN に入れる。
+# [state]
+# 受け口の根の URL。例: "https://news.example.com/api/state"
+# endpoint = ""
+# 取得の回を送る台の名前。受け口は source と手元の runs の id で取得の回を見分ける。
+# source = "collect"
+# --state remote で、最後に取得できた回がこの時間より前なら、Discord のヘッダに警告を出す。
+# stale_hours = 3
