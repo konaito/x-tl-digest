@@ -69,12 +69,6 @@ function checkToken_(token) {
   }
 }
 
-function allowedRecipients_() {
-  return property_('ALLOWED_TO').split(',')
-    .map(function (s) { return s.trim().toLowerCase(); })
-    .filter(function (s) { return s.length > 0; });
-}
-
 function fromAddress_() {
   var from = property_('FROM');
   if (from === '') return null;
@@ -97,9 +91,8 @@ function optionalString_(req, field) {
 
 function validateMail_(req) {
   if (typeof req.to !== 'string') throw new Error('to is required');
-  var to = req.to.trim().toLowerCase();
+  var to = req.to.trim();
   if (!EMAIL_RE.test(to)) throw new Error('to must be a single email address');
-  if (allowedRecipients_().indexOf(to) === -1) throw new Error('to is not allowed');
 
   if (typeof req.subject !== 'string' || req.subject.trim() === '') {
     throw new Error('subject is required');
@@ -148,9 +141,6 @@ function json_(obj) {
 // デプロイの前にエディタから1回実行し、Gmail の権限を許可する。Web アプリはここで許可した権限で動く。
 function authorize() {
   expectedToken_();
-  if (allowedRecipients_().length === 0) {
-    throw new Error('ALLOWED_TO is not set');
-  }
   var aliases = GmailApp.getAliases();
   var from = fromAddress_();
   if (from === null) {
