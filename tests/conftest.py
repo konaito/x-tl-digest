@@ -5,6 +5,7 @@ DB・未送信メール・ロックの置き場を一時ディレクトリに移
 """
 
 import asyncio
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -21,11 +22,11 @@ FAKE_WEBHOOK = "http://127.0.0.1:9/fake-webhook"
 REAL_DB = REPO / "data" / "digest.sqlite"
 
 
-def tweet(i: int) -> dict:
+def tweet(i: int, images: list[str] | None = None) -> dict:
     return {
         "id": str(i), "author": f"user{i}", "author_name": f"User {i}", "text": f"post {i}", "quoted_text": None,
         "lang": "ja", "created_at": "2026-11-25T00:00:00+00:00", "likes": 1, "retweets": 0, "views": 10,
-        "urls": "[]", "fetched_at": digest.now_iso(),
+        "urls": "[]", "images": json.dumps(images or []), "fetched_at": digest.now_iso(),
     }
 
 
@@ -54,6 +55,7 @@ def env(tmp_path, monkeypatch):
     state = SimpleNamespace(
         cfg=base_config(),
         fetches=[],          # fetch_timeline が順に返すもの。id の list か、投げる例外か、止まったままにする "hang"
+        images={},           # fetch_timeline が返す投稿の画像の URL（id ごと）
         reject=set(),        # Clef がしきい値未満を返す id
         clef_error=False,    # 真なら Clef は全件失敗する
         summarize_error=False,
@@ -72,7 +74,7 @@ def env(tmp_path, monkeypatch):
             raise item
         if item == "hang":
             await asyncio.sleep(60)
-        return [tweet(i) for i in item]
+        return [tweet(i, state.images.get(str(i))) for i in item]
 
     def fake_clef(clef_cfg, row):
         if state.clef_error:

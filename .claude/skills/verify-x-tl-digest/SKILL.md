@@ -77,7 +77,7 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run en
 - `en`: `language = "en"`、`timezone = "America/New_York"`、存在しない Keychain の名前で動かす。`[web]` を有効にし、`endpoint` は閉じたポート（`http://127.0.0.1:9/api/issues`）にする。英語と NY の時刻で出ることと、Web版の号の `id` が日本時間になることを見る。
 - `--fake-claude` を付けると、`claude` も決まった答えを返すにせものになる。要約の言語の項目は意味を失うが、`claude` の利用枠を使わない。
 
-終了コードは、判定（`ja-old-config` は11項目、`en` は14項目、`en --fake-claude` は13項目）が全部 PASS なら0、1つでも FAIL なら1である。
+終了コードは、判定（`ja-old-config` は11項目、`en` は15項目、`en --fake-claude` は14項目）が全部 PASS なら0、1つでも FAIL なら1である。
 
 ```sh
 uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-local
