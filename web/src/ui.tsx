@@ -4,7 +4,7 @@ import type { IssueSummary } from "./store";
 import { LABELS, SITE, issuePath } from "./text";
 
 const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
-const HEADLINES_IN_ROW = 3;
+const HEADLINES_IN_ROW = 5;
 
 export function dayLabel(date: string): string {
   const [y, m, d] = date.split("-").map(Number);
@@ -19,10 +19,11 @@ type LayoutProps = {
   lang?: string;
   alternates?: { type: string; href: string }[];
   query?: string;
+  wide?: boolean;
   children: Child;
 };
 
-export function Layout({ title, description, page, lang = "ja", alternates = [], query = "", children }: LayoutProps) {
+export function Layout({ title, description, page, lang = "ja", alternates = [], query = "", wide = false, children }: LayoutProps) {
   return (
     <html lang={lang}>
       <head>
@@ -52,7 +53,7 @@ export function Layout({ title, description, page, lang = "ja", alternates = [],
             </form>
           </div>
         </header>
-        <main class="shell site-main">{children}</main>
+        <main class={wide ? "site-main" : "shell site-main"}>{children}</main>
         <footer class="site-footer">
           <div class="shell">
             <a href="/">バックナンバー</a>
@@ -72,17 +73,18 @@ function IssueRow({ issue }: { issue: IssueSummary }) {
   return (
     <li>
       <a class="issue-row" href={issuePath(issue.id)} data-issue-id={issue.id} data-topic-count={issue.topicCount}>
-        <span class="issue-time">
-          {issueTime(issue.id).time}
+        <span class="issue-meta">
+          <span class="issue-time">{issueTime(issue.id).time}</span>
           <span class="issue-count">{issue.topicCount}トピック</span>
         </span>
-        <span>
-          <ul class="issue-headlines">
-            {shown.map((title) => (
-              <li>{title}</li>
-            ))}
-          </ul>
-          {rest > 0 && <p class="issue-more">ほか {rest} 件</p>}
+        <span class="issue-headlines" data-role="headlines" data-shown={shown.length}>
+          {shown.map((title, i) => (
+            <>
+              {i > 0 && <span class="separator"> / </span>}
+              <span class="headline">{title}</span>
+            </>
+          ))}
+          {rest > 0 && <span class="issue-more"> ほか{rest}件</span>}
         </span>
       </a>
     </li>
@@ -130,6 +132,10 @@ export function IndexPage({ items, next, before }: { items: IssueSummary[]; next
   );
 }
 
+function countLabel(language: Issue["language"], label: string, count: number): string {
+  return language === "ja" ? `${label}（${count}件）` : `${label} (${count})`;
+}
+
 function TopicView({ topic, index, language }: { topic: Issue["topics"][number]; index: number; language: Issue["language"] }) {
   const label = LABELS[language];
   return (
@@ -139,16 +145,18 @@ function TopicView({ topic, index, language }: { topic: Issue["topics"][number];
           {index + 1}. {topic.title}
         </a>
       </h2>
-      <p data-role="summary">{topic.summary}</p>
+      <p class="summary" data-role="summary">
+        {topic.summary}
+      </p>
       {topic.take && (
-        <div class="take" data-role="take">
-          <p class="label">{label.take}</p>
-          <p>{topic.take}</p>
-        </div>
+        <aside class="take" data-role="take" aria-label={label.take}>
+          <p class="take-label">{label.take}</p>
+          <p class="take-text">{topic.take}</p>
+        </aside>
       )}
       {topic.posts.length > 0 && (
-        <div class="section" data-role="posts">
-          <p class="label">{label.posts}</p>
+        <details class="section" data-role="posts">
+          <summary class="label">{countLabel(language, label.posts, topic.posts.length)}</summary>
           <ul class="link-list">
             {topic.posts.map((post) => (
               <li>
@@ -159,11 +167,11 @@ function TopicView({ topic, index, language }: { topic: Issue["topics"][number];
               </li>
             ))}
           </ul>
-        </div>
+        </details>
       )}
       {topic.sources.length > 0 && (
-        <div class="section" data-role="sources">
-          <p class="label">{label.sources}</p>
+        <details class="section" data-role="sources" open>
+          <summary class="label">{countLabel(language, label.sources, topic.sources.length)}</summary>
           <ul class="link-list">
             {topic.sources.map((source) => (
               <li>
@@ -173,7 +181,7 @@ function TopicView({ topic, index, language }: { topic: Issue["topics"][number];
               </li>
             ))}
           </ul>
-        </div>
+        </details>
       )}
     </article>
   );
@@ -181,18 +189,20 @@ function TopicView({ topic, index, language }: { topic: Issue["topics"][number];
 
 export function IssuePage({ issue, older, newer }: { issue: Issue; older?: IssueSummary; newer?: IssueSummary }) {
   const time = issueTime(issue.id);
+  const label = LABELS[issue.language];
   return (
     <Layout
       title={`${issue.title} ${time.label} | ${SITE.name}`}
       description={issue.topics.map((t) => t.title).join(" / ")}
       page="issue"
       lang={issue.language}
+      wide
       alternates={[
         { type: "text/markdown", href: issuePath(issue.id, ".md") },
         { type: "application/json", href: issuePath(issue.id, ".json") },
       ]}
     >
-      <div data-issue-id={issue.id} data-topic-count={issue.topics.length} data-source={issue.source}>
+      <div class="issue-layout" data-issue-id={issue.id} data-topic-count={issue.topics.length} data-source={issue.source}>
         <header class="issue-header">
           <p class="eyebrow">{issue.title}</p>
           <h1 class="page-title">
@@ -201,39 +211,46 @@ export function IssuePage({ issue, older, newer }: { issue: Issue; older?: Issue
             </time>
           </h1>
           {issue.stats && <p class="lead">{issue.stats}</p>}
-          <ol class="toc" data-role="toc">
-            {issue.topics.map((topic, i) => (
-              <li>
-                <a href={`#t${i + 1}`}>{topic.title}</a>
-              </li>
-            ))}
-          </ol>
         </header>
-        {issue.topics.map((topic, i) => (
-          <TopicView topic={topic} index={i} language={issue.language} />
-        ))}
-        <nav class="issue-nav" aria-label="前後の号">
-          {older ? (
-            <a class="older" href={issuePath(older.id)} data-nav="older">
-              <span class="nav-label">前の号</span>
-              {issueTime(older.id).label}
-            </a>
-          ) : (
-            <span />
-          )}
-          {newer ? (
-            <a class="newer" href={issuePath(newer.id)} data-nav="newer">
-              <span class="nav-label">次の号</span>
-              {issueTime(newer.id).label}
-            </a>
-          ) : (
-            <span />
-          )}
-        </nav>
-        <p class="formats">
-          <a href={issuePath(issue.id, ".md")}>Markdown</a>
-          <a href={issuePath(issue.id, ".json")}>JSON</a>
-        </p>
+        <aside class="issue-toc">
+          <nav aria-label={label.toc}>
+            <p class="label">{label.toc}</p>
+            <ol class="toc" data-role="toc">
+              {issue.topics.map((topic, i) => (
+                <li>
+                  <a href={`#t${i + 1}`}>{topic.title}</a>
+                </li>
+              ))}
+            </ol>
+          </nav>
+        </aside>
+        <div class="issue-topics">
+          {issue.topics.map((topic, i) => (
+            <TopicView topic={topic} index={i} language={issue.language} />
+          ))}
+          <nav class="issue-nav" aria-label="前後の号">
+            {older ? (
+              <a class="older" href={issuePath(older.id)} data-nav="older">
+                <span class="nav-label">前の号</span>
+                {issueTime(older.id).label}
+              </a>
+            ) : (
+              <span />
+            )}
+            {newer ? (
+              <a class="newer" href={issuePath(newer.id)} data-nav="newer">
+                <span class="nav-label">次の号</span>
+                {issueTime(newer.id).label}
+              </a>
+            ) : (
+              <span />
+            )}
+          </nav>
+          <p class="formats">
+            <a href={issuePath(issue.id, ".md")}>Markdown</a>
+            <a href={issuePath(issue.id, ".json")}>JSON</a>
+          </p>
+        </div>
       </div>
     </Layout>
   );
