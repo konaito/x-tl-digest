@@ -723,6 +723,11 @@ def eval_json(evid: Path, session: str, script: str) -> dict:
     return seen if isinstance(seen, dict) else {"raw": seen}
 
 
+# 幅を変えた直後に --full で撮ると、ページの頭が 800px ごとに繰り返す絵になった（2026-12-20、本番と手元で計4回）。
+# 2秒待って撮り直すと崩れなかった
+SETTLE_MS = 1500
+
+
 def screenshots(rec: Recorder, session: str, pages: list[tuple[str, str]]) -> list[str]:
     shots_dir = rec.evid / "screenshots"
     shots_dir.mkdir(exist_ok=True)
@@ -736,6 +741,7 @@ def screenshots(rec: Recorder, session: str, pages: list[tuple[str, str]]) -> li
             label = f"ブラウザ {name} 幅{width}"
             opened = ab("open", rec.base + path)
             ab("set", "viewport", str(width), str(height))
+            ab("wait", str(SETTLE_MS))
             shot = shots_dir / f"{name}-{width}.png"
             ab("screenshot", "--full", str(shot))
             seen = eval_json(rec.evid, session, "JSON.stringify({page: document.body.dataset.page, "
