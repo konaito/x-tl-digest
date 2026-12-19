@@ -137,7 +137,7 @@ security add-generic-password -U -s claudecode-mail-proxy.token -a "$USER" -w '.
 
 macOS 以外では、URL を `X_TL_DIGEST_MAIL_URL` に、token を `X_TL_DIGEST_MAIL_TOKEN` に入れる（[「Keychain が無い環境」の節](#keychain-が無い環境)）。
 
-そのうえで `config.toml` の `[mail]` を `enabled = true` にし、`to` を書く。`to` には、API の `ALLOWED_TO` に入れたアドレスを1件だけ書く。送れたとみなすのは、JSON の `ok` が `true` の応答だけ。`ok: false`、JSON でない応答、通信エラーのいずれでも、メールは `data/pending_mail/` に保存され、Discord に1行の警告が出て、次回の実行で再送される。
+そのうえで `config.toml` の `[mail]` を `enabled = true` にし、`to` に宛先を配列で書く。宛先には、API の `ALLOWED_TO` に入れたアドレスだけを書く。API は1回に1件の宛先にしか送らないので、`to` に複数書くと、宛先1件ごとに API を1回呼ぶ。送れたとみなすのは、JSON の `ok` が `true` の応答だけ。`ok: false`、JSON でない応答、通信エラーのいずれでも、ほかの宛先には送る。届かなかったメールは、届かなかった宛先と一緒に `data/pending_mail/` に保存され、Discord に1行の警告が出る。次回の実行は、届かなかった宛先にだけ再送する。
 
 ### Web 版にも載せるとき
 

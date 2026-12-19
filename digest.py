@@ -786,9 +786,12 @@ def build_email(
     return subject, "\n".join(text_parts), body_html
 
 
-def _send_email_once(mail_cfg: dict, subject: str, body_text: str, body_html: str) -> str:
-    """メール送信 API に POST する。成功は {"ok": true, ...}。JSON でない応答や ok が真でない応答は失敗にする。"""
-    payload = {"token": read_secret("mail_token"), "to": ",".join(mail_cfg["to"]),
+def _send_email_once(mail_cfg: dict, to: str, subject: str, body_text: str, body_html: str) -> str:
+    """メール送信 API に POST する。成功は {"ok": true, ...}。JSON でない応答や ok が真でない応答は失敗にする。
+
+    API は to に1件のアドレスしか受け付けない（mail-api/src/Code.js の validateMail_）。
+    """
+    payload = {"token": read_secret("mail_token"), "to": to,
                "subject": subject, "html": body_html, "text": body_text}
     if mail_cfg.get("name"):
         payload["name"] = mail_cfg["name"]
@@ -814,36 +817,75 @@ def _send_email_once(mail_cfg: dict, subject: str, body_text: str, body_html: st
     return f"messageId={data.get('messageId')} from={data.get('from')}"
 
 
-def send_email(mail_cfg: dict, subject: str, body_text: str, body_html: str) -> str:
-    return retry(lambda: _send_email_once(mail_cfg, subject, body_text, body_html))
+def send_email(mail_cfg: dict, to: str, subject: str, body_text: str, body_html: str) -> str:
+    return retry(lambda: _send_email_once(mail_cfg, to, subject, body_text, body_html))
+
+
+def send_email_to_each(mail_cfg: dict, email: tuple[str, str, str]) -> list[tuple[str, Exception]]:
+    failures = []
+    for to in mail_cfg["to"]:
+        try:
+            result = send_email(mail_cfg, to, *email)
+            log(f"メール送信: {to} {result}")
+        except Exception as e:
+            traceback.print_exc()
+            failures.append((to, e))
+    return failures
 
 
 PENDING_DIR = ROOT / "data" / "pending_mail"
 
 
-def save_pending_email(mail_cfg: dict, email: tuple[str, str, str]) -> Path:
+def write_pending_email(path: Path, pending: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(pending, ensure_ascii=False))
+    tmp.replace(path)
+
+
+def save_pending_email(mail_cfg: dict, email: tuple[str, str, str], recipients: list[str]) -> Path:
     """送れなかったメールを保存する。次回実行時に resend_pending_emails が再送する。"""
     PENDING_DIR.mkdir(parents=True, exist_ok=True)
     # 名前は resend_pending_emails が古い順に並べる鍵なので、timezone の設定で変えない。
     path = PENDING_DIR / f"{datetime.now(JST):%Y%m%d-%H%M%S}.json"
-    path.write_text(json.dumps(
-        {"subject": email[0], "body_text": email[1], "body_html": email[2], "mail_cfg": mail_cfg},
-        ensure_ascii=False,
-    ))
+    write_pending_email(path, {"subject": email[0], "body_text": email[1], "body_html": email[2],
+                               "mail_cfg": mail_cfg, "to": recipients})
     return path
 
 
+def pending_recipients(pending: dict, mail_cfg: dict) -> list[str]:
+    """to を持たない pending は宛先ごとに送る前の形で、保存したときの宛先全部（古いものは mail_cfg も無い）に届いていない。"""
+    if "to" in pending:
+        return pending["to"]
+    return (pending.get("mail_cfg") or mail_cfg)["to"]
+
+
 def resend_pending_emails(mail_cfg: dict) -> None:
-    """未送信のメールを古い順に再送する。成功したファイルは削除、失敗したら残す。"""
+    """届いた宛先を1件ごとに pending から外すのは、途中で止まったときに同じ宛先へ二重に送らないため。
+
+    失敗した宛先をこの回の後ろのファイルで送らないのは、宛先ごとに古い順を守るため。
+    """
+    failed: set[str] = set()
     for path in sorted(PENDING_DIR.glob("*.json")) if PENDING_DIR.exists() else []:
         try:
-            d = json.loads(path.read_text())
-            result = send_email(d.get("mail_cfg") or mail_cfg, d["subject"], d["body_text"], d["body_html"])
-            path.unlink()
-            log(f"未送信メール再送: {path.name} {result}")
+            pending = json.loads(path.read_text())
+            remaining = list(pending_recipients(pending, mail_cfg))
         except Exception as e:
             log(f"未送信メール再送に失敗（残す）: {path.name}: {one_line(str(e), 200)}")
             return
+        for to in [to for to in remaining if to not in failed]:
+            try:
+                result = send_email(pending.get("mail_cfg") or mail_cfg, to,
+                                    pending["subject"], pending["body_text"], pending["body_html"])
+            except Exception as e:
+                failed.add(to)
+                log(f"未送信メール再送に失敗（残す）: {path.name} {to}: {one_line(str(e), 200)}")
+                continue
+            remaining.remove(to)
+            if remaining:
+                write_pending_email(path, {**pending, "to": remaining})
+            else:
+                path.unlink()
+            log(f"未送信メール再送: {path.name} {to} {result}")
 
 
 # --- Web 版 ---
@@ -1193,16 +1235,14 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         # Discord は送れているので、メールと Web版の失敗は警告に留めて run を posted のままにする。
         if email:
             stage = Stage.MAIL
-            try:
-                result = send_email(mail_cfg, *email)
-                log(f"メール送信: {','.join(mail_cfg['to'])} {result}")
-            except Exception as e:
-                traceback.print_exc()
-                saved = save_pending_email(mail_cfg, email)
+            failures = send_email_to_each(mail_cfg, email)
+            if failures:
+                saved = save_pending_email(mail_cfg, email, [to for to, _ in failures])
                 log(f"メールを保存した（次回再送）: {saved.name}")
-                errors.append((stage, str(e)))
+                reason = "; ".join(dict.fromkeys(str(e) for _, e in failures))
+                errors.append((stage, reason))
                 finish("posted", error=format_errors(errors), message_ids=message_ids)
-                warn(tr("mail_failed", reason=one_line(str(e), 300), name=saved.name))
+                warn(tr("mail_failed", reason=one_line(reason, 300), name=saved.name))
         if issue:
             stage = Stage.WEB
             try:

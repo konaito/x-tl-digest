@@ -96,7 +96,8 @@ def env(tmp_path, monkeypatch):
         assert service == digest.WEBHOOK_SERVICE, f"想定していない Keychain の読み出し: {service}"
         return FAKE_WEBHOOK
 
-    def fake_send_email(mail_cfg, subject, body_text, body_html):
+    def fake_send_email(mail_cfg, to, subject, body_text, body_html):
+        assert isinstance(to, str), "send_email は宛先1件ごとに呼ぶ"
         state.mails.append((subject, body_text, body_html))
         return "messageId=fake"
 
