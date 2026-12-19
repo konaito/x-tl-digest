@@ -142,6 +142,7 @@ summary:focus-visible {
   color: var(--muted-foreground);
   font-size: 14px;
   line-height: 1.7;
+  word-break: auto-phrase;
 }
 
 .label {
@@ -174,7 +175,7 @@ summary:focus-visible {
   display: grid;
   grid-template-columns: 96px 1fr;
   gap: 16px;
-  padding: 16px 0;
+  padding: 20px 0;
   border-bottom: 1px solid var(--border);
   color: var(--foreground);
 }
@@ -184,7 +185,7 @@ summary:focus-visible {
 }
 
 .issue-row:hover .headline {
-  text-decoration: underline;
+  color: var(--link);
 }
 
 .issue-meta {
@@ -206,18 +207,46 @@ summary:focus-visible {
 }
 
 .issue-headlines {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  counter-reset: headline;
   font-size: 16px;
-  line-height: 1.7;
+  line-height: 1.6;
 }
 
-.separator,
-.issue-more {
+.headline {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  column-gap: 8px;
+  align-items: baseline;
+  counter-increment: headline;
+  word-break: auto-phrase;
+  text-wrap: pretty;
+}
+
+.headline::before {
+  content: counter(headline);
   color: var(--muted-foreground);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.separator {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.issue-more {
+  padding-left: 24px;
+  color: var(--muted-foreground);
+  font-size: 14px;
 }
 
 .pager {
@@ -261,16 +290,41 @@ summary:focus-visible {
   margin-top: 8px;
 }
 
+.toc li::marker {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.toc a {
+  color: var(--foreground);
+}
+
 .topic {
-  padding: 32px 0;
+  padding: 40px 0;
   border-bottom: 1px solid var(--border);
 }
 
 .topic-title {
-  margin: 0 0 12px;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0 0 16px;
   font-size: 20px;
   font-weight: 600;
   line-height: 1.5;
+}
+
+.topic-number {
+  flex: none;
+  min-width: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 14px;
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 .topic-title a {
@@ -282,15 +336,16 @@ summary:focus-visible {
 }
 
 .take {
-  margin: 20px 0 0;
-  padding: 12px 16px;
+  margin: 24px 0 0;
+  padding: 16px 20px;
   border-left: 4px solid var(--take-rule);
+  border-radius: 0 var(--radius) var(--radius) 0;
   background: var(--muted);
 }
 
 .take-label {
   margin: 0 0 4px;
-  color: var(--muted-foreground);
+  color: var(--foreground);
   font-size: 14px;
   font-weight: 600;
 }
@@ -303,6 +358,10 @@ summary:focus-visible {
   margin-top: 16px;
 }
 
+.take + .section {
+  margin-top: 24px;
+}
+
 .section summary {
   width: fit-content;
   margin: 0;
@@ -310,23 +369,65 @@ summary:focus-visible {
 }
 
 .section[open] summary {
-  margin-bottom: 4px;
+  margin-bottom: 8px;
 }
 
 .link-list {
   margin: 0;
-  padding-left: 20px;
+  padding: 0;
+  list-style: none;
   font-size: 14px;
   line-height: 1.7;
-  overflow-wrap: anywhere;
 }
 
 .link-list li + li {
   margin-top: 8px;
 }
 
+.post-list li {
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
+
+.post-author {
+  font-weight: 600;
+}
+
 .post-text {
+  display: block;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.source-list li + li {
+  margin-top: 4px;
+}
+
+.source-link {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.source-host {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-link:hover .source-path {
+  color: var(--link);
 }
 
 .issue-nav {
@@ -446,6 +547,8 @@ summary:focus-visible {
     max-width: var(--toc);
     max-height: calc(100vh - 48px);
     overflow-y: auto;
+    padding-left: 16px;
+    border-left: 1px solid var(--border);
   }
 
   .issue-toc .toc {

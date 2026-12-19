@@ -1,5 +1,6 @@
 import type { Child } from "void/jsx";
 import { type Issue, issueTime } from "./issue";
+import { sourceLabel } from "./source";
 import type { IssueSummary } from "./store";
 import { LABELS, SITE, issuePath } from "./text";
 
@@ -141,8 +142,9 @@ function TopicView({ topic, index, language }: { topic: Issue["topics"][number];
   return (
     <article class="topic" id={`t${index + 1}`} data-topic={index + 1}>
       <h2 class="topic-title">
+        <span class="topic-number">{index + 1}</span>{" "}
         <a href={topic.url} rel="noopener">
-          {index + 1}. {topic.title}
+          {topic.title}
         </a>
       </h2>
       <p class="summary" data-role="summary">
@@ -157,10 +159,10 @@ function TopicView({ topic, index, language }: { topic: Issue["topics"][number];
       {topic.posts.length > 0 && (
         <details class="section" data-role="posts">
           <summary class="label">{countLabel(language, label.posts, topic.posts.length)}</summary>
-          <ul class="link-list">
+          <ul class="link-list post-list">
             {topic.posts.map((post) => (
               <li>
-                <a href={post.url} rel="noopener">
+                <a class="post-author" href={post.url} rel="noopener">
                   @{post.author}
                 </a>{" "}
                 <span class="post-text">{post.text}</span>
@@ -172,14 +174,18 @@ function TopicView({ topic, index, language }: { topic: Issue["topics"][number];
       {topic.sources.length > 0 && (
         <details class="section" data-role="sources" open>
           <summary class="label">{countLabel(language, label.sources, topic.sources.length)}</summary>
-          <ul class="link-list">
-            {topic.sources.map((source) => (
-              <li>
-                <a href={source} rel="noopener">
-                  {source}
-                </a>
-              </li>
-            ))}
+          <ul class="link-list source-list">
+            {topic.sources.map((source) => {
+              const { host, path } = sourceLabel(source);
+              return (
+                <li>
+                  <a class="source-link" href={source} rel="noopener" title={source}>
+                    <span class="source-host">{host}</span>
+                    {path && <span class="source-path">{path}</span>}
+                  </a>
+                </li>
+              );
+            })}
           </ul>
         </details>
       )}
