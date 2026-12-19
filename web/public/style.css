@@ -458,6 +458,9 @@ body:not([data-page="front"], [data-page="issue"]) .site-main { max-width: 840px
 .latest-topic[data-lead] .latest-title { font-size: clamp(22px, 2.2vw, 26px); line-height: 1.45; letter-spacing: -.02em; }
 .latest-summary { margin-top: 12px; color: var(--body); font-size: 15px; line-height: 1.85; }
 .latest-more { margin-top: 24px; padding-bottom: 4px; }
+.latest + .latest { margin-top: 40px; }
+.latest-topics > li + li .latest-topic:has(.latest-summary) > a { min-height: 0; padding-bottom: 0; }
+.latest-topics > li + li .latest-summary { padding-bottom: 16px; }
 
 .words-layout { margin-top: 72px; }
 .words-head {
