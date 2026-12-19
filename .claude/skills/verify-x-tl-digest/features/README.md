@@ -30,5 +30,5 @@ x-tl-digest の利用者から見える動きを確かめる手順の正本で�
 - [送信の回の dry-run](./send-dry-run.md): Discord の payload、メール、Web版の号、DB の状態。
 - [出力の言語と時刻帯](./output-language.md): `language` と `timezone`。
 - [秘密の読み出し](./secrets.md): Keychain、`[keychain]`、環境変数、ct0 の書き戻し。
-- [Web 版](./web.md): news.konaito.com の一覧、号のページ、検索、出口（JSON、Markdown、Atom、llms.txt、一覧の API）、受け取りの API。
+- [Web 版](./web.md): news.konaito.com のトップ（最新2号）、バックナンバー（`/archive`）、号のページ、キーワード索引（`/keywords`）、検索、出口（JSON、Markdown、Atom、llms.txt、一覧の API、キーワードの API）、受け取りの API。
 - [状態の受け口と、取得と送信を別の台で動かす回](./state.md): `/api/state` の7口、取得の回の送り出し、`--state remote`、戻しと基準の送信の回。
