@@ -1,4 +1,4 @@
-import { keywordKey } from "./issue";
+import { type Issue, issueTime, keywordKey } from "./issue";
 import type { KeywordCount } from "./store";
 
 export type FrontTopic = {
@@ -13,6 +13,11 @@ export type FrontTopic = {
 
 export type WordSection = { keyword: string; count: number; anchor: string; topics: FrontTopic[] };
 export type WordFront = { sections: WordSection[]; others: FrontTopic[] };
+
+export function sameDayIssues(newestFirst: Issue[]): Issue[] {
+  const day = newestFirst[0] && issueTime(newestFirst[0].id).date;
+  return newestFirst.filter((issue) => issueTime(issue.id).date === day);
+}
 
 export function wholeIssues(rows: FrontTopic[], limit: number): FrontTopic[] {
   if (rows.length < limit) return rows;

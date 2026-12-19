@@ -3,6 +3,7 @@ export const FEED_SIZE = 20;
 export const SEARCH_LIMIT = 30;
 export const SEARCH_MIN_LENGTH = 2;
 export const SEARCH_MAX_LENGTH = 100;
+export const FRONT_DAY_ISSUES = 6;
 export const FRONT_WORD_ISSUES = 120;
 export const FRONT_WORD_TOPICS = 1000;
 export const FRONT_KEYWORDS = 30;

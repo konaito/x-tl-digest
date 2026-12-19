@@ -73,6 +73,10 @@ class Node:
         self.attrs = {k: (v if v is not None else "") for k, v in attrs}
         self.parent = parent
         self.children: list[Node] = []
+        self.content: list[Node | str] = []
+
+    def text(self) -> str:
+        return "".join(part if isinstance(part, str) else part.text() for part in self.content)
 
     def walk(self):
         for child in self.children:
@@ -102,14 +106,21 @@ class TreeBuilder(HTMLParser):
         self.root = Node("#root", [], None)
         self.current = self.root
 
+    def append(self, node: Node) -> None:
+        self.current.children.append(node)
+        self.current.content.append(node)
+
     def handle_starttag(self, tag, attrs):
         node = Node(tag, attrs, self.current)
-        self.current.children.append(node)
+        self.append(node)
         if tag not in VOID_ELEMENTS:
             self.current = node
 
     def handle_startendtag(self, tag, attrs):
-        self.current.children.append(Node(tag, attrs, self.current))
+        self.append(Node(tag, attrs, self.current))
+
+    def handle_data(self, data):
+        self.current.content.append(data)
 
     def handle_endtag(self, tag):
         node = self.current
@@ -350,6 +361,12 @@ def check_redirect(rec: Recorder, label: str, path: str, target: str) -> None:
 
 
 FRONT_WORD_ISSUES = 120
+FRONT_DAY_ISSUES = 6
+
+
+def same_day(issues: list[dict]) -> list[dict]:
+    newest = sorted(issues, key=lambda i: i["id"], reverse=True)
+    return [i for i in newest if i["id"][:10] == newest[0]["id"][:10]][:FRONT_DAY_ISSUES] if newest else []
 
 
 def word_front(issues: list[dict], top: list[tuple[str, int]]) -> tuple[list[tuple[str, int, list[tuple[str, str]]]], list[tuple[str, str]]]:
@@ -457,39 +474,49 @@ def check_front_issue(rec: Recorder, label: str, section: Node, item: dict) -> N
     rec.check(f"{label}: article[data-topic] が 1 から topic の数まで全部出る",
               numbers == [str(i) for i in range(1, len(topics) + 1)], numbers)
     mismatches = []
-    for number, article in enumerate(articles, 1):
+    for number, (article, t) in enumerate(zip(articles, topics), 1):
         anchor = f"/issues/{item['id']}#t{number}"
         topic_links = [a.attrs.get("href") for a in article.find("a", {"data-role": "topic-link"})]
-        summaries = len(article.find(attrs={"data-role": "summary"}))
-        if topic_links != [anchor] or summaries != (1 if number == 1 else 0):
-            mismatches.append({"topic": number, "topic-link": topic_links, "summary": summaries, "anchor": anchor})
-    rec.check(f"{label}: 各トピックの topic-link が /issues/<id>#tN で、summary は最初のトピックだけ", not mismatches, mismatches)
+        summaries = [n.text() for n in article.find(attrs={"data-role": "summary"})]
+        want = [t["summary"]] if t.get("summary") else []
+        if topic_links != [anchor] or summaries != want:
+            mismatches.append({"topic": number, "topic-link": topic_links, "anchor": anchor,
+                               "summary": [s[:40] + f"…（{len(s)}字）" for s in summaries],
+                               "want": [s[:40] + f"…（{len(s)}字）" for s in want]})
+    rec.check(f"{label}: 各トピックの topic-link が /issues/<id>#tN で、要約のあるトピックだけに要約の全文が summary で出る",
+              not mismatches, mismatches)
+
+
+def check_front_today(rec: Recorder, label: str, tree: Node, issues: list[dict]) -> list[dict]:
+    today = same_day(issues)
+    boxes = tree.find(attrs={"data-role": "front-issues", "data-count": True})
+    sections = boxes[0].find("section", {"data-role": "front-issue", "data-issue-id": True}) if len(boxes) == 1 else []
+    ids = [s.attrs["data-issue-id"] for s in sections]
+    rec.check(f"{label}: front-issues が1つで、data-count が section の数",
+              len(boxes) == 1 and boxes[0].attrs["data-count"] == str(len(sections)),
+              {"boxes": len(boxes), "data-count": boxes[0].attrs["data-count"] if boxes else None, "sections": ids})
+    rec.check(f"{label}: section が、最新の号と同じ日付の号を全部（{FRONT_DAY_ISSUES}号まで）新しい順に並べたもの",
+              ids == [i["id"] for i in today], {"got": ids, "expected": [i["id"] for i in today]})
+    leads = tree.find(attrs={"data-lead": True})
+    firsts = [s.first("article", {"data-topic": True}) for s in sections]
+    rec.check(f"{label}: data-lead が当日の各号の最初のトピックだけにある", leads == [n for n in firsts if n],
+              [(n.tag, n.attrs.get("data-topic")) for n in leads])
+    for section, item in zip(sections, today):
+        check_front_issue(rec, f"{label} の {item['id']}", section, item)
+    return today
 
 
 def check_front(rec: Recorder, label: str, resp: Resp, issues: list[dict],
                 expected_top: list[tuple[str, int]] | None = None) -> Node:
     tree = expect_page(rec, label, resp, "front")
     issues = sorted(issues, key=lambda i: i["id"], reverse=True)
-    boxes = tree.find(attrs={"data-role": "front-issues", "data-count": True})
-    sections = boxes[0].find("section", {"data-role": "front-issue", "data-issue-id": True}) if len(boxes) == 1 else []
-    ids = [s.attrs["data-issue-id"] for s in sections]
-    rec.check(f"{label}: front-issues が1つで、data-count が section の数で 1 以下",
-              len(boxes) == 1 and boxes[0].attrs["data-count"] == str(len(sections)) and len(sections) <= 1,
-              {"boxes": len(boxes), "data-count": boxes[0].attrs["data-count"] if boxes else None, "sections": ids})
-    rec.check(f"{label}: section が最新の号", ids == [i["id"] for i in issues[:1]],
-              {"got": ids, "expected": [i["id"] for i in issues[:1]]})
+    check_front_today(rec, label, tree, issues)
     empties = tree.find(attrs={"data-role": "empty"})
     rec.check(f"{label}: 号が無いときだけ data-role=empty が出る", bool(empties) == (not issues), len(empties))
     rec.check(f"{label}: posts と sources が出ない",
               not tree.find(attrs={"data-role": "posts"}) and not tree.find(attrs={"data-role": "sources"}),
               {"posts": len(tree.find(attrs={"data-role": "posts"})),
                "sources": len(tree.find(attrs={"data-role": "sources"}))})
-    leads = tree.find(attrs={"data-lead": True})
-    lead = sections[0].first("article", {"data-topic": True}) if sections else None
-    rec.check(f"{label}: data-lead が最新の号の最初のトピックだけにある", leads == ([lead] if lead else []),
-              [(n.tag, n.attrs.get("data-topic")) for n in leads])
-    for section, item in zip(sections, issues):
-        check_front_issue(rec, f"{label} の {item['id']}", section, item)
     page_links = {role: [a.attrs.get("href") for a in tree.find("a", {"data-role": role})]
                   for role in ("archive-link", "keywords-link")}
     rec.check(f"{label}: archive-link が /archive、keywords-link が /keywords を指す",
@@ -944,6 +971,11 @@ FIXTURE_C = issue("2026-12-02T08:15:00+09:00", "en", "digest", [
     topic("c1", f"ExampleOS {MARK} release", summary="Summary in English.", take="Take in English.",
           posts=["An English post."], sources=1),
 ])
+FIXTURE_C2 = issue("2026-12-02T20:00:00+09:00", "ja", "digest", [
+    topic("c2a", "C と同じ日の号の1つ目", summary="トップで切らずに出す長い要約の文。" * 12 + "最後の文まで出る。"),
+    topic("c2b", "要約の無いトピック", take="所感だけ。"),
+    topic("c2c", "C と同じ日の号の3つ目", summary="短い要約。"),
+])
 # 捨てる規則は1トピックに1種類ずつ入れる。取り決めは絞る順を決めていないので、混ぜると残る語が決まらない。
 # id をいちばん古くするのは、一覧、feed、前後リンク、41 号の期待値をずらさないため。
 FORTY_CHARS = "forty" * 8
@@ -1327,7 +1359,7 @@ def origin_of(url: str) -> str:
 def check_push_sending(rec: Recorder, summary: dict, push: PushReceiver, subs: list[dict], token: str) -> None:
     time.sleep(2)
     old = push.deliveries()
-    rec.check("古い sent_at の号（A、B、C、B の上書き、ページ送りの38号、D）の POST では受け口に何も届かない",
+    rec.check("古い sent_at の号（A、B、C、B の上書き、ページ送りの38号、C2、D）の POST では受け口に何も届かない",
               old == [], [d.get("endpoint") for d in old])
 
     fresh = fresh_issue()
@@ -1591,6 +1623,12 @@ def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: s
     check_api_keywords(rec, "/api/keywords?limit=0", rec.fetch("api keywords limit=0", "/api/keywords?limit=0"), many[:1])
     check_api_keywords(rec, "/api/keywords?limit=1000", rec.fetch("api keywords limit=1000", "/api/keywords?limit=1000"),
                        many[:500])
+
+    created_c2 = post(rec, "post C2", FIXTURE_C2, token)
+    expect(rec, "POST /api/issues（C と同じ日の号 C2）", created_c2, 201, "application/json")
+    with_c2 = issues + fillers + [FIXTURE_C2]
+    check_front(rec, "C と同じ日に C2 があるときのトップ /", rec.fetch("front same day", "/"), [stored(i) for i in with_c2],
+                expected_top=keyword_list(with_c2))
 
     path_d = f"/issues/{FIXTURE_D['id']}"
     first, rest = FIXTURE_D["topics"][0], FIXTURE_D["topics"][1:]
@@ -1894,6 +1932,9 @@ def drive_preview(rec: Recorder, summary: dict, session: str, token: str, backfi
         summary["source_images"] = source_image_counts(scratch)
     topics = sum(len(item["topics"]) for item in issues)
     front = expect_page(rec, "トップ /（公開済みの号）", rec.fetch("front", "/"), "front")
+    today = check_front_today(rec, "トップ /（公開済みの号）", front, issues)
+    summary["front_today"] = [{"id": item["id"], "topics": len(item["topics"]),
+                               "summary_chars": [len(t.get("summary") or "") for t in item["topics"]]} for item in today]
     refs = [(n.attrs.get("data-issue-id"), n.attrs.get("data-topic")) for n in front.find(attrs={"data-role": "word-topic"})]
     rec.check(f"トップ /: 全部のトピック {topics} 件が、語の欄かそのほかの欄に1回ずつ出る",
               sorted(refs) == sorted((item["id"], str(n)) for item in issues for n in range(1, len(item["topics"]) + 1)),
@@ -1934,6 +1975,24 @@ def drive_preview(rec: Recorder, summary: dict, session: str, token: str, backfi
                           isinstance(seen.get("push"), int) and isinstance(seen.get("words"), int) and seen["push"] < seen["words"], seen)
             if shot.exists():
                 summary["screenshots"].append(str(shot))
+        shot_today(rec, summary, session, width, height, shots_dir)
+
+
+def shot_today(rec: Recorder, summary: dict, session: str, width: int, height: int, shots_dir: Path) -> None:
+    agent_browser(rec.evid, session, "open", rec.base + "/")
+    agent_browser(rec.evid, session, "set", "viewport", str(width), str(height))
+    agent_browser(rec.evid, session, "wait", str(SETTLE_MS * 2))
+    seen = eval_json(rec.evid, session, "JSON.stringify({bottom: Math.ceil(document.querySelector('[data-role=push]')"
+                     "?.getBoundingClientRect().bottom + scrollY)})")
+    bottom = seen.get("bottom")
+    shot = shots_dir / f"front-today-{width}.png"
+    if isinstance(bottom, int) and bottom > 0:
+        agent_browser(rec.evid, session, "set", "viewport", str(width), str(bottom))
+        agent_browser(rec.evid, session, "wait", str(SETTLE_MS * 2))
+        agent_browser(rec.evid, session, "screenshot", str(shot), timeout=180)
+    rec.check(f"ブラウザ front-today 幅{width}: 先頭から通知の欄の下端（{bottom}px）までを1枚で撮った", shot.exists(), seen)
+    if shot.exists():
+        summary["screenshots"].append(str(shot))
 
 
 def run_preview(repo: Path, evid: Path, backfill: bool) -> int:

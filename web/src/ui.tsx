@@ -513,7 +513,7 @@ function LatestIssue({ issue, topics }: { issue: Issue; topics: FrontTopic[] }) 
                     {topic.title}
                   </span>
                 </a>
-                {i === 0 && <p class="latest-summary" data-role="summary">{snippet(topic.summary)}</p>}
+                {topic.summary && <p class="latest-summary" data-role="summary">{topic.summary}</p>}
               </article>
             </li>
           );
@@ -640,12 +640,12 @@ function WordContents({ keywords, front }: { keywords: KeywordCount[]; front: Wo
 }
 
 export function FrontPage({
-  latest,
+  today,
   keywords,
   topics,
   issueTotal,
 }: {
-  latest?: Issue;
+  today: Issue[];
   keywords: KeywordCount[];
   topics: FrontTopic[];
   issueTotal?: number;
@@ -657,8 +657,12 @@ export function FrontPage({
     <Layout title={`${SITE.name} | X の技術トレンドを語ごとに`} description={SITE.description} page="front">
       <script src="/thumbs.js" defer></script>
       <h1 class="visually-hidden">Xで話題の技術ニュース</h1>
-      <div data-role="front-issues" data-count={latest ? 1 : 0}>
-        {latest ? <LatestIssue issue={latest} topics={topics} /> : <p class="empty" data-role="empty">まだ号がありません。</p>}
+      <div data-role="front-issues" data-count={today.length}>
+        {today.length ? (
+          today.map((issue) => <LatestIssue issue={issue} topics={topics} />)
+        ) : (
+          <p class="empty" data-role="empty">まだ号がありません。</p>
+        )}
       </div>
       <PushBlock />
       <div
