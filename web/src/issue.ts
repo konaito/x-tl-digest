@@ -19,6 +19,7 @@ const PostSchema = z.object({
   author: z.string().min(1).max(100),
   url: httpUrl,
   text: z.string().max(2000),
+  images: z.unknown().optional(),
 });
 
 const TopicSchema = z.object({
@@ -50,9 +51,37 @@ export const IssueSchema = z
   });
 
 type IssueInput = z.infer<typeof IssueSchema>;
-export type Topic = Omit<IssueInput["topics"][number], "keywords"> & { keywords: string[] };
+type TopicInput = IssueInput["topics"][number];
+export type Post = Omit<TopicInput["posts"][number], "images"> & { images?: string[] };
+export type Topic = Omit<TopicInput, "keywords" | "posts"> & { keywords: string[]; posts: Post[] };
 export type Issue = Omit<IssueInput, "topics"> & { topics: Topic[] };
-export type Post = Topic["posts"][number];
+
+export const POST_IMAGES_MAX = 4;
+const POST_IMAGE_HOST = "pbs.twimg.com";
+const POST_IMAGE_URL_MAX_LENGTH = 2000;
+
+export function cleanPostImages(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const kept: string[] = [];
+  for (const value of raw) {
+    if (kept.length === POST_IMAGES_MAX) break;
+    if (typeof value !== "string" || value.length > POST_IMAGE_URL_MAX_LENGTH || kept.includes(value)) continue;
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      continue;
+    }
+    if (url.protocol === "https:" && url.hostname === POST_IMAGE_HOST) kept.push(value);
+  }
+  return kept;
+}
+
+function cleanPost(post: TopicInput["posts"][number]): Post {
+  const { images: raw, ...rest } = post;
+  const images = cleanPostImages(raw);
+  return images.length ? { ...rest, images } : rest;
+}
 
 export const KEYWORDS_PER_TOPIC = 5;
 export const KEYWORD_MAX_LENGTH = 40;
@@ -77,7 +106,7 @@ export function cleanKeywords(raw: unknown[] | undefined): { keywords: string[];
   return { keywords, dropped: (raw?.length ?? 0) - keywords.length };
 }
 
-type StoredTopic = Omit<Topic, "keywords"> & { keywords?: unknown };
+type StoredTopic = Omit<Topic, "keywords" | "posts"> & { keywords?: unknown; posts: (Omit<Post, "images"> & { images?: unknown })[] };
 
 export function issueFromBody(body: string): Issue {
   const stored = JSON.parse(body) as Omit<Issue, "topics"> & { topics: StoredTopic[] };
@@ -85,6 +114,7 @@ export function issueFromBody(body: string): Issue {
     ...stored,
     topics: stored.topics.map((topic) => ({
       ...topic,
+      posts: topic.posts.map(cleanPost),
       keywords: Array.isArray(topic.keywords) ? topic.keywords.filter((k): k is string => typeof k === "string") : [],
     })),
   };
@@ -123,7 +153,7 @@ export function parseIssue(
     const topics = result.data.topics.map((topic) => {
       const { keywords, dropped } = cleanKeywords(topic.keywords);
       keywordsDropped += dropped;
-      return { ...topic, keywords };
+      return { ...topic, posts: topic.posts.map(cleanPost), keywords };
     });
     return { ok: true, issue: { ...result.data, topics }, keywordsDropped };
   }
