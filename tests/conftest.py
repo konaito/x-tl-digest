@@ -61,6 +61,8 @@ def env(tmp_path, monkeypatch):
         summaries=[],        # summarize に渡された候補の id（呼び出しごと）
         discord=[],          # post_discord に渡された payload
         mails=[],            # send_email に渡された (subject, body_text, body_html)
+        known_keywords=[],   # Web 版の索引の語として fetch_known_keywords が返すもの
+        keyword_reads=[],    # fetch_known_keywords に渡された [web]
     )
 
     async def fake_fetch(fetch_cfg, pages):
@@ -78,7 +80,7 @@ def env(tmp_path, monkeypatch):
         p = 0.1 if row["id"] in state.reject else 0.9
         return {"is_tech": {"noul": p}, "worth": {"noul": p}, "importance": {"score": 2.0}}
 
-    def fake_summarize(candidates, summary_cfg):
+    def fake_summarize(candidates, summary_cfg, known_keywords=None):
         state.summaries.append([r["id"] for r in candidates])
         if state.summarize_error:
             raise RuntimeError("claude down")
@@ -101,6 +103,10 @@ def env(tmp_path, monkeypatch):
         state.mails.append((subject, body_text, body_html))
         return "messageId=fake"
 
+    def fake_fetch_known_keywords(web_cfg):
+        state.keyword_reads.append(web_cfg)
+        return list(state.known_keywords)
+
     def forbidden(*args, **kwargs):
         raise AssertionError("テストから外への通信や外部コマンドが呼ばれた")
 
@@ -117,6 +123,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(digest, "fetch_timeline", fake_fetch)
     monkeypatch.setattr(digest, "run_clef", fake_clef)
     monkeypatch.setattr(digest, "summarize", fake_summarize)
+    monkeypatch.setattr(digest, "fetch_known_keywords", fake_fetch_known_keywords)
     monkeypatch.setattr(digest, "post_discord", fake_post_discord)
     monkeypatch.setattr(digest, "keychain_get", fake_keychain_get)
     monkeypatch.setattr(digest, "keychain_set", forbidden)

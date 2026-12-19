@@ -113,10 +113,10 @@ def test_posted_issue_has_the_agreed_shape(env, claude, web):
         {"title": "見出しA", "url": "https://x.com/user3/status/3", "summary": "要約A。", "take": "所感A。",
          "posts": [{"author": "user3", "url": "https://x.com/user3/status/3", "text": "post 3"},
                    {"author": "user2", "url": "https://x.com/user2/status/2", "text": "post 2"}],
-         "sources": ["https://example.com/a"]},
+         "sources": ["https://example.com/a"], "keywords": []},
         {"title": "見出しB", "url": "https://x.com/user2/status/2", "summary": "要約B。", "take": "所感B。",
          "posts": [{"author": "user2", "url": "https://x.com/user2/status/2", "text": "post 2"}],
-         "sources": []},
+         "sources": [], "keywords": []},
     ]
     assert len(issue["topics"]) == len(digests(env)[0]["embeds"])
     assert env.mails[0][0] == issue["subject"]
