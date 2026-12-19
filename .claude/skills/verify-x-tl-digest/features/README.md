@@ -22,6 +22,6 @@ x-tl-digest の利用者から見える動きを確かめる手順の正本で�
 
 ## Features
 
-- [送信の回の dry-run](./send-dry-run.md): Discord の payload、メール、DB の状態。
+- [送信の回の dry-run](./send-dry-run.md): Discord の payload、メール、Web版の号、DB の状態。
 - [出力の言語と時刻帯](./output-language.md): `language` と `timezone`。
 - [秘密の読み出し](./secrets.md): Keychain、`[keychain]`、環境変数、ct0 の書き戻し。

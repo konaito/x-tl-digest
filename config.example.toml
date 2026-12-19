@@ -17,6 +17,7 @@ x_cookies = "x-tl-digest.x-cookies"
 discord_webhook = "x-tl-digest.discord-webhook"
 mail_url = "claudecode-mail-proxy.url"
 mail_token = "claudecode-mail-proxy.token"
+web_token = "x-tl-digest.news-token"
 
 [fetch]
 # おすすめTLを何ページ取るか。1ページはおよそ20件。取得だけの回も送信の回も、1回にこのページ数を取る。
@@ -77,3 +78,10 @@ enabled = false
 to = ["agent@example.com"]
 # 送信元の表示名。省けば API の既定になる。
 # name = ""
+
+[web]
+# 送った号を Web 版のバックナンバーにも載せる。送信の回は、Discord とメールを送った後に、受け取り API へ号を1件 POST する。
+# token は Keychain に入れる（README の「Web 版にも載せるとき」）。載せられなかった号は data/pending_web/ に保存され、次の送信の回に再送される。
+enabled = false
+# 受け取り API の URL。例: "https://news.example.com/api/issues"。enabled = true で空なら、digest.py は何もせずに止まる。
+endpoint = ""

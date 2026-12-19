@@ -110,6 +110,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(digest, "ROOT", tmp_path)
     monkeypatch.setattr(digest, "DB_PATH", tmp_path / "data" / "digest.sqlite")
     monkeypatch.setattr(digest, "PENDING_DIR", tmp_path / "data" / "pending_mail")
+    monkeypatch.setattr(digest, "PENDING_WEB_DIR", tmp_path / "data" / "pending_web")
     monkeypatch.setattr(digest, "LOCK_PATH", tmp_path / "data" / "digest.lock", raising=False)
     monkeypatch.setattr(digest, "load_config", lambda: state.cfg)
     monkeypatch.setattr(digest, "fetch_timeline", fake_fetch)
@@ -126,7 +127,7 @@ def env(tmp_path, monkeypatch):
     # 差し替わっていることを、どのテストも走る前に確かめる。
     assert digest.post_discord is fake_post_discord and digest.send_email is fake_send_email
     assert digest.keychain_get is fake_keychain_get and digest.fetch_timeline is fake_fetch
-    for path in (digest.DB_PATH, digest.PENDING_DIR):
+    for path in (digest.DB_PATH, digest.PENDING_DIR, digest.PENDING_WEB_DIR):
         assert tmp_path in path.parents and REPO not in path.parents
 
     def run(*flags: str) -> int:

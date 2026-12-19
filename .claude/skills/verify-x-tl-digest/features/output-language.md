@@ -22,7 +22,7 @@ Preconditions:
 - `verify.py doctor` が終了コード0。
 - `claude` がログイン済み（`--fake-claude` では言語の確かめにならない）。
 
-- **英語で動かす。** `uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run en` を実行する。終了コード0で、10項目が全部 PASS になる。
+- **英語で動かす。** `uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run en` を実行する。終了コード0で、12項目が全部 PASS になる（Web版の号の2項目を含む）。
 - **見出しを見る。** `summary.json` の `header` が `**Tech trends on your X timeline** MM/DD HH:MM` で始まり、時刻が America/New_York の今になる。2行目は `Fetches: 0, posts: 0 (0 new) → passed: 4 → topics: N`。
 - **要約の言語を見る。** `discord.json` の embed の題、要約、所感に、かなも漢字も入っていない。台本の投稿は日本語なので、英語で返れば設定が効いている。
 - **指示を見る。** `prompt.txt` の `Posts:` より前が英語で、`4. Write in English.` を含む。

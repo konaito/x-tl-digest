@@ -96,6 +96,7 @@ macOS では、秘密を Keychain に入れる。アカウント名は既定で�
 | Discord Webhook URL | `x-tl-digest.discord-webhook` | `discord_webhook` | `X_TL_DIGEST_DISCORD_WEBHOOK` |
 | メール送信 API の URL（メールを送るときだけ） | `claudecode-mail-proxy.url` | `mail_url` | `X_TL_DIGEST_MAIL_URL` |
 | メール送信 API の token（メールを送るときだけ） | `claudecode-mail-proxy.token` | `mail_token` | `X_TL_DIGEST_MAIL_TOKEN` |
+| Web 版の受け取り API の token（Web 版にも載せるときだけ） | `x-tl-digest.news-token` | `web_token` | `X_TL_DIGEST_WEB_TOKEN` |
 
 ```sh
 security add-generic-password -U -s x-tl-digest.x-cookies -a "$USER" \
@@ -117,6 +118,8 @@ export X_TL_DIGEST_DISCORD_WEBHOOK='https://discord.com/api/webhooks/...'
 # メールも送るときだけ
 export X_TL_DIGEST_MAIL_URL='https://script.google.com/macros/s/.../exec'
 export X_TL_DIGEST_MAIL_TOKEN='...'
+# Web 版にも載せるときだけ
+export X_TL_DIGEST_WEB_TOKEN='...'
 ```
 
 X は `ct0` を更新することがある。macOS では `digest.py` が新しい値を Keychain に書き戻す。Keychain が無い環境では書き戻さず、ログに1行残して環境変数の値を使い続ける。cookie が切れたら、このファイルを書き換える。
@@ -135,6 +138,28 @@ security add-generic-password -U -s claudecode-mail-proxy.token -a "$USER" -w '.
 macOS 以外では、URL を `X_TL_DIGEST_MAIL_URL` に、token を `X_TL_DIGEST_MAIL_TOKEN` に入れる（[「Keychain が無い環境」の節](#keychain-が無い環境)）。
 
 そのうえで `config.toml` の `[mail]` を `enabled = true` にし、`to` を書く。`to` には、API の `ALLOWED_TO` に入れたアドレスを1件だけ書く。送れたとみなすのは、JSON の `ok` が `true` の応答だけ。`ok: false`、JSON でない応答、通信エラーのいずれでも、メールは `data/pending_mail/` に保存され、Discord に1行の警告が出て、次回の実行で再送される。
+
+### Web 版にも載せるとき
+
+送信の回は、Discord とメールを送った後に、送った号を Web 版の受け取り API に載せられる。`POST <endpoint>` に `Authorization: Bearer <token>` を付け、号を1件の JSON で送る。載ったとみなすのは、200 か 201 で、本文の JSON の `ok` が `true` の応答だけである。同じ `id` の号は上書きされる。
+
+号の JSON は `id`、`sent_at`、`subject`、`title`、`stats`、`language`、`source`、`topics` を持つ。`source` は `"digest"` になる。`id` は送った時刻を日本時間にした `YYYY-MM-DD-HHMM` で、`timezone` の設定では変わらない。`topics` は Discord とメールと同じトピックで、見出し、要約、所感、主要ツイート、ソースを持つ。
+
+受け取り API の token を Keychain に入れる。
+
+```sh
+security add-generic-password -U -s x-tl-digest.news-token -a "$USER" -w '...'
+```
+
+macOS 以外では、token を `X_TL_DIGEST_WEB_TOKEN` に入れる（[「Keychain が無い環境」の節](#keychain-が無い環境)）。
+
+そのうえで `config.toml` の `[web]` を `enabled = true` にし、`endpoint` に受け取り API の URL を書く。`endpoint` が空のまま `enabled = true` にすると、`digest.py` は何もせずに止まる。`[web]` が無いか `enabled = false` なら、`digest.py` は token を読まず、POST もしない。
+
+通信エラー、タイムアウト、5xx、408、429 のときは、間隔を伸ばしながら3回まで送る。ほかの 4xx は送り直さない。載せられなかった号は `data/pending_web/<id>.json` に保存され、Discord に1行の警告が出る。Discord には送れているので、`runs` の `status` は `posted` のままになり、Web 版の失敗は `runs.error` に残る。
+
+次の送信の回は、保存した号を古い順に再送し、載せられた号のファイルを消す。400 か 413 を返された号は、送り直しても通らない。この号は `<id>.json.rejected` に名前を変え、次の号へ進む。401、403、404 と一時的なエラーのときは再送をそこで止め、ファイルを残す。取得だけの回は再送しない。
+
+`--dry-run` は POST も token の読み出しもしない。`--issue-preview <パス>` を付けると、載せるはずの号の JSON をそのパスに書き出す。
 
 ## 調整
 
