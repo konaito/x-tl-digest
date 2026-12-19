@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createTestEnv, type TestEnv } from "void/testing";
 import { parseIssue } from "../src/issue";
-import { FRONT_TOPICS, frontTopics, upsertIssue } from "../src/store";
+import { FRONT_TOPICS, frontTopics, issueTotal, upsertIssue } from "../src/store";
 import { sampleIssue } from "./sample";
 
 let t: TestEnv;
@@ -50,6 +50,13 @@ describe("frontTopics", () => {
     expect(rows[0].postImages).toEqual(["https://pbs.twimg.com/media/A.jpg"]);
     expect(rows[0].thumb).toBeUndefined();
     expect(rows[2]).toMatchObject({ thumb: "https://img.example/2.png", keywords: ["Rust"], title: older.topics[0].title });
+  });
+
+  test("issueTotal は載っている号の数を返す", async () => {
+    expect(await t.run(() => issueTotal())).toBe(0);
+    await store(sampleIssue());
+    await store(sampleIssue({ id: "2026-12-19-2001", sent_at: "2026-12-19T11:01:00Z" }));
+    expect(await t.run(() => issueTotal())).toBe(2);
   });
 
   test("号の数とトピックの数の上限で切る", async () => {

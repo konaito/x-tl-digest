@@ -135,6 +135,11 @@ function stringArray(json: string | null): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
+export async function issueTotal(): Promise<number> {
+  const row = await d1().prepare("SELECT COUNT(*) AS n FROM issues").first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 export async function frontTopics(issueLimit: number, topicLimit: number): Promise<FrontTopic[]> {
   const { results } = await d1().prepare(FRONT_TOPICS).bind(issueLimit, topicLimit).all<FrontTopicRow>();
   return results.map((row) => ({

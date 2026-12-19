@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { render } from "../scripts/word-icons";
-import { type FrontTopic, groupByWord, smallPostImage, thumbnailOf } from "../src/front";
+import { type FrontTopic, groupByWord, smallPostImage, thumbnailOf, wholeIssues } from "../src/front";
 import { FrontPage } from "../src/ui";
 import { markText, wordIcon } from "../src/word-mark";
 import { ICONS } from "../src/word-icons";
@@ -80,6 +80,19 @@ describe("語の印", () => {
   });
 });
 
+describe("wholeIssues", () => {
+  const rows = [row("c", 1, []), row("c", 2, []), row("b", 1, []), row("a", 1, []), row("a", 2, [])];
+
+  test("上限より少なければそのまま返す", () => {
+    expect(wholeIssues(rows, 6)).toBe(rows);
+  });
+
+  test("上限に当たったら、途中で切れたかもしれない最後の号を丸ごと外す", () => {
+    expect(wholeIssues(rows, 5).map((r) => `${r.issueId}#${r.topic}`)).toEqual(["c#1", "c#2", "b#1"]);
+    expect(wholeIssues(rows.slice(0, 4), 4).map((r) => r.issueId)).toEqual(["c", "c", "b"]);
+  });
+});
+
 describe("トップ", () => {
   const latest = sampleIssue({ id: "2026-12-19-2001", sent_at: "2026-12-19T11:01:00Z" });
   const topics = [
@@ -141,6 +154,16 @@ describe("トップ", () => {
       expect(item).toContain('data-role="topic-link"');
       expect(item).not.toContain('class="thumb');
     }
+  });
+
+  test("全部の号を並べたときは号の数だけを書き、上限で切ったときは全体の号の数とバックナンバーを書く", async () => {
+    const all = await FrontPage({ latest, keywords: ranked, topics, issueTotal: 2 }).toString();
+    expect(all).toContain("2号の4トピックを");
+    expect(all).toContain('data-issue-total="2"');
+    expect(all).not.toContain("バックナンバーから読めます");
+    const cut = await FrontPage({ latest, keywords: ranked, topics, issueTotal: 130 }).toString();
+    expect(cut).toContain("直近2号（全130号）の4トピックを");
+    expect(cut).toContain("それより前の号はバックナンバーから読めます。");
   });
 
   test("号が無いときは空の印を出す", async () => {

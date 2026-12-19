@@ -396,6 +396,13 @@ def check_word_front(rec: Recorder, label: str, tree: Node, issues: list[dict], 
               {"boxes": len(boxes), "data-topic-count": box.attrs.get("data-topic-count") if box else None})
     if box is None:
         return
+    shown = min(len(issues), FRONT_WORD_ISSUES)
+    told = int(box.attrs.get("data-issue-total") or -1)
+    known_all = len(issues) < FRONT_WORD_ISSUES
+    rec.check(f"{label}: word-front の data-issue-count が {shown}、data-issue-total が載っている号の数"
+              f"（{'= ' if known_all else '>= '}{len(issues)}）",
+              box.attrs.get("data-issue-count") == str(shown) and (told == len(issues) if known_all else told >= len(issues)),
+              {k: box.attrs.get(k) for k in ("data-issue-count", "data-issue-total")})
     nodes = box.find("section", {"data-role": "word-section"})
     got = [(n.attrs.get("data-keyword"), n.attrs.get("data-count"), topic_refs(n)) for n in nodes]
     want = [(w, str(len(refs)), refs) for w, _, refs in sections]
@@ -1440,6 +1447,26 @@ def check_source_images(rec: Recorder, origin: SourceOrigin, front: Node, token:
               data.get("ok") is True and data.get("processed") == 0 and data.get("remaining") == 0, data)
 
 
+BROKEN_THUMBS_PROBE = ("(async () => { for (const el of document.querySelectorAll('[data-role=word-topic], [data-role=topic-link]')) "
+                       "{ el.scrollIntoView(); await new Promise(r => setTimeout(r, 150)); } "
+                       "const og = () => [...document.querySelectorAll('[data-role=thumb] img')]"
+                       ".filter(i => i.src.startsWith('https://example.com/og/')); "
+                       "const deadline = Date.now() + 8000; while (og().length && Date.now() < deadline) "
+                       "await new Promise(r => setTimeout(r, 200)); return JSON.stringify({left: og().length, "
+                       "topics: document.querySelectorAll('[data-role=word-topic]').length}); })()")
+
+
+def check_broken_thumbs(rec: Recorder, summary: dict, session: str, front: Node, topics: int) -> None:
+    label = "ブラウザ トップ（headless）"
+    served = [n.attrs.get("src") for n in front.find("img") if (n.attrs.get("src") or "").startswith("https://example.com/og/")]
+    agent_browser(rec.evid, session, "open", rec.base + "/")
+    seen = eval_json(rec.evid, session, BROKEN_THUMBS_PROBE)
+    summary["broken_thumbs"] = {"served": len(served), **seen}
+    rec.check(f"{label}: HTML にある読めない og:image {len(served)} 枚（example.com/og/ は 404）は、サムネの枠ごと消え、"
+              f"トピックは {topics} 件とも残る",
+              len(served) > 0 and seen.get("left") == 0 and seen.get("topics") == topics, summary["broken_thumbs"])
+
+
 def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: str, push: PushReceiver,
                 origin: SourceOrigin) -> None:
     base = rec.base
@@ -1494,6 +1521,7 @@ def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: s
     words = keyword_list(issues)
     front = check_front(rec, "トップ /", rec.fetch("front", "/"), [stored(i) for i in issues], expected_top=words)
     check_source_images(rec, origin, front, token)
+    check_broken_thumbs(rec, summary, session, front, sum(len(i["topics"]) for i in issues))
     rec.check("トップ /: og:image の無い A の1つ目のトピックは、投稿の最初の画像を小さい版でサムネにする",
               thumb_of(front, FIXTURE_A["id"], 1) == [POST_IMAGES[0] + "?name=small"], thumb_of(front, FIXTURE_A["id"], 1))
     check_index(rec, "バックナンバー /archive", rec.fetch("archive", "/archive"), expected_ids=ids,

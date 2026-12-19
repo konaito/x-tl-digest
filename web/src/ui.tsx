@@ -639,9 +639,20 @@ function WordContents({ keywords, front }: { keywords: KeywordCount[]; front: Wo
   );
 }
 
-export function FrontPage({ latest, keywords, topics }: { latest?: Issue; keywords: KeywordCount[]; topics: FrontTopic[] }) {
+export function FrontPage({
+  latest,
+  keywords,
+  topics,
+  issueTotal,
+}: {
+  latest?: Issue;
+  keywords: KeywordCount[];
+  topics: FrontTopic[];
+  issueTotal?: number;
+}) {
   const front = groupByWord(topics, keywords);
   const issueCount = new Set(topics.map((t) => t.issueId)).size;
+  const total = Math.max(issueTotal ?? issueCount, issueCount);
   return (
     <Layout title={`${SITE.name} | X の技術トレンドを語ごとに`} description={SITE.description} page="front">
       <script src="/thumbs.js" defer></script>
@@ -650,11 +661,19 @@ export function FrontPage({ latest, keywords, topics }: { latest?: Issue; keywor
         {latest ? <LatestIssue issue={latest} topics={topics} /> : <p class="empty" data-role="empty">まだ号がありません。</p>}
       </div>
       <PushBlock />
-      <div class="issue-layout words-layout" data-role="word-front" data-issue-count={issueCount} data-topic-count={topics.length}>
+      <div
+        class="issue-layout words-layout"
+        data-role="word-front"
+        data-issue-count={issueCount}
+        data-issue-total={total}
+        data-topic-count={topics.length}
+      >
         <header class="words-head">
           <h2 class="words-title">語でたどる</h2>
           <p class="words-lead">
-            {issueCount}号の{topics.length}トピックを、よく出た語ごとに並べています。1つのトピックは、持っている語のうち先に書かれた語の欄に1回だけ出ます。
+            {total > issueCount ? `直近${issueCount}号（全${total}号）` : `${issueCount}号`}の{topics.length}
+            トピックを、よく出た語ごとに並べています。1つのトピックは、持っている語のうち先に書かれた語の欄に1回だけ出ます。
+            {total > issueCount && "それより前の号はバックナンバーから読めます。"}
           </p>
         </header>
         <aside class="issue-rail">

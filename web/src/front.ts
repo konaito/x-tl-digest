@@ -14,6 +14,12 @@ export type FrontTopic = {
 export type WordSection = { keyword: string; count: number; anchor: string; topics: FrontTopic[] };
 export type WordFront = { sections: WordSection[]; others: FrontTopic[] };
 
+export function wholeIssues(rows: FrontTopic[], limit: number): FrontTopic[] {
+  if (rows.length < limit) return rows;
+  const cut = rows[rows.length - 1].issueId;
+  return rows.filter((row) => row.issueId !== cut);
+}
+
 export function groupByWord(topics: FrontTopic[], ranked: KeywordCount[]): WordFront {
   const sections = ranked.map((item, i) => ({ keyword: item.keyword, count: item.count, anchor: `w${i + 1}`, topics: [] as FrontTopic[] }));
   const byKey = new Map(sections.map((section) => [keywordKey(section.keyword), section]));
