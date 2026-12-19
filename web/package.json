@@ -7,7 +7,8 @@
     "build": "vite build",
     "postinstall": "void prepare",
     "typecheck": "void prepare && tsc --noEmit",
-    "test": "bun test tests"
+    "test": "bun test tests",
+    "icons": "bun scripts/pwa-icons.ts"
   },
   "dependencies": {
     "@block65/webcrypto-web-push": "2.0.0",
@@ -16,6 +17,8 @@
   "devDependencies": {
     "@lobehub/icons-static-svg": "1.107.0",
     "@types/bun": "1.5.0",
+    "@vite-pwa/assets-generator": "2.0.0",
+    "sharp": "0.35.5",
     "simple-icons": "16.41.0",
     "typescript": "7.1.2",
     "vite": "8.4.4",
