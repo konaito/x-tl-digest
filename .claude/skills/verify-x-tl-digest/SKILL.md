@@ -1,6 +1,6 @@
 ---
 name: verify-x-tl-digest
-description: x-tl-digest（X のおすすめTLから技術トレンドを要約して Discord とメールに送る CLI と、送った号を載せる Web 版 news.konaito.com）を確かめる。CLI は送信の回を使い捨てのディレクトリで --dry-run --no-fetch で動かし、Discord の payload、メールの HTML、Web版に載せる号の JSON、DB の状態を証拠に残す。Web 版は web/ の使い捨ての写しを手元の D1 と vite で起動して作り物の号を POST し、本番は読むだけで、各画面と出口の状態コード、content-type、data 属性、スクショを証拠に残す。digest.py の出力（言語、時刻帯、見出し、メール、Web版の号）、config.toml の読み方、秘密の読み出し、web/ の画面、出口、受け取りの API を変えたときに使う。本物の Discord とメールには送らず、本番の Web 版には書き込まず、X、Clef、Keychain にも届かない。
+description: x-tl-digest（X のおすすめTLから技術トレンドを要約して Discord とメールに送る CLI と、送った号を載せる Web 版 news.konaito.com、取得と送信を別の台で動かすための状態の受け口）を確かめる。CLI は送信の回を使い捨てのディレクトリで --dry-run --no-fetch で動かし、Discord の payload、メールの HTML、Web版に載せる号の JSON、DB の状態を証拠に残す。Web 版は web/ の使い捨ての写しを手元の D1 と vite で起動して作り物の号を POST し、本番は読むだけで、各画面と出口の状態コード、content-type、data 属性、スクショを証拠に残す。digest.py の出力（言語、時刻帯、見出し、メール、Web版の号）、config.toml の読み方、秘密の読み出し、web/ の画面、出口、受け取りの API を変えたときに使う。本物の Discord とメールには送らず、本番の Web 版には書き込まず、X、Clef、Keychain にも届かない。
 ---
 
 # verify-x-tl-digest
@@ -14,6 +14,7 @@ x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号
 - 本体の checkout の `config.toml` と `data/digest.sqlite` を写したり読んだりしない。本番の写しで、公開の repo に入れてはいけない値を含む。
 - 本番機に ssh で入らない。
 - 本番の Web 版に正しい token で `POST /api/issues` を送らない。号を消す API が無く、作り物が公開ページに残る。Keychain の `x-tl-digest.news-token` も読まない。
+- 本番の `/api/state` に正しい token で書き込まない。送信の回と投稿と取得の回には消す口が無く、`last_send` と集計の境目に残る。Keychain の `x-tl-digest.state-token` も読まない。
 - `web/` の中で `bunx vite` や `bunx void db migrate` を走らせない。5317 の dev サーバーと `web/.void` の手元の D1 は、`web/` を直している人のものである。`void db migrate --remote` と `void deploy` も使わない。
 - `agent-browser close --all` と `--cdp 9333` は使わない。台本は実行ごとの新しいセッション名で開き、そのセッションだけを閉じる。
 
@@ -42,6 +43,10 @@ x-tl-digest の利用者が触るのは、CLI の `digest.py` と、送った号
 5. 準備が済んだ合図は、`GET /` が 200 を返すことである。90秒待っても返らなければ FAIL で止める。
 
 1回に約15秒かかる（2026-12-19 に1回測った）。
+
+### 状態の受け口（`state-local`）
+
+`scripts/verify.py run state-local` は `scripts/verify_state.py` を呼ぶ。`web-local` と同じ手順で `web/` の写しを手元の D1 と vite で立て、`.env` に `NEWS_API_TOKEN` と `STATE_API_TOKEN` の乱数を書く。digest.py は別の使い捨てのディレクトリに写し、`config.toml` を置かずに `X_TL_DIGEST_CONFIG` で設定を、環境変数で秘密を渡す（`has_keychain` を偽にする）。Discord、メール送信 API、Workers AI の REST は、台本が 127.0.0.1 に立てるにせものに向ける。`claude` はいつもにせものである。準備が済んだ合図は `web-local` と同じく `GET /` の 200 である。
 
 ### Web 版の本番（`web-prod`）
 
@@ -78,6 +83,12 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-prod
 - `web-local`: 作り物の号3件（日本語2件、英語1件。同じ日に2件、別の日に1件）を POST し、401、400、201、200（上書き）を見る。そのあと各画面と出口、前後リンクの向き、検索のヒット、feed の XML、llms.txt、一覧の API を見て、幅390と1280でスクショを撮る。最後に38件を足して41号にし、一覧のページ送りと feed の20件を見る。約210項目ある。
 - `web-prod`: 最新の号と1つ前の号について、号のページを `.json` と突き合わせ、各画面と出口の状態コードと content-type、data 属性、ページ送り、検索、404、token なしと違う token の 401 を見る。幅390と1280でスクショを撮る。約100項目ある。本番の号の数で項目の数が少し変わる。
 - `web-local` と `web-prod` には `--fake-claude` を付けない。付けると引数の誤りで止まる。
+
+```sh
+uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run state-local
+```
+
+- `state-local`: 取得の回の送り出し、受け口から読む送信の回の dry-run と本番の形、重ねて起きた回、戻し、基準の送信の回を順に動かし、各段の後に受け口の `send-input` で状態を見る。7口の token なしの 401 も見る。手順は `features/state.md` にある。`--fake-claude` は付けない。
 
 Web 版の終了コードも、全部 PASS なら0、1つでも FAIL なら1である。途中で例外が出た回は「台本が例外なく最後まで走った」が FAIL になる。手順の詳細は `features/web.md` にある。
 
@@ -122,6 +133,7 @@ Web 版の判定は、状態コード、content-type、`body[data-page]`、h1 �
 - `scripts/verify.py doctor`
 - `scripts/verify.py run {ja-old-config,en} [--fake-claude]`
 - `scripts/verify.py run {web-local,web-prod}`（中身は `scripts/verify_web.py`）
+- `scripts/verify.py run state-local`（中身は `scripts/verify_state.py`）
 
 どれも `uv run python` で、検証する checkout の根から呼ぶ。`uv run` が checkout の `.venv`（twifork が入っている）を使う。
 

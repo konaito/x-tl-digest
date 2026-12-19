@@ -14,7 +14,8 @@ x-tl-digest の利用者から見える動きを確かめる手順の正本で�
 - 送信の回は `verify.py run <シナリオ>` だけで動かす。フラグなしの `digest.py` と、素の `--dry-run` は使わない。
 - 取得だけの回（`--collect`）と判定（Clef）は、この台本では動かさない。本物の X と Workers AI を呼ぶため。これらは `uv run --with pytest pytest` のにせもので確かめる。
 - 秘密の読み出しは macOS では Keychain に固定されていて、環境変数の側を CLI から動かす方法が無い。pytest で確かめる。
-- Web 版は `verify.py run web-local`（使い捨ての写しと手元の D1）と `verify.py run web-prod`（本番を読むだけ）で動かす。`web/` で `bunx vite` を起動せず、5317 の dev サーバーと `web/.void` の手元の D1 には触らない。
+- Web 版は `verify.py run web-local`（使い捨ての写しと手元の D1）と `verify.py run web-prod`（本番を読むだけ）で動かす。
+- 状態の受け口と `--state remote` は `verify.py run state-local` で動かす。本番の `/api/state` には書かない。`web/` で `bunx vite` を起動せず、5317 の dev サーバーと `web/.void` の手元の D1 には触らない。
 - 本番の `POST /api/issues` は、token なしと違う token だけを送る。Keychain の `x-tl-digest.news-token` は読まない。
 
 ## Proof and skip reporting
@@ -30,3 +31,4 @@ x-tl-digest の利用者から見える動きを確かめる手順の正本で�
 - [出力の言語と時刻帯](./output-language.md): `language` と `timezone`。
 - [秘密の読み出し](./secrets.md): Keychain、`[keychain]`、環境変数、ct0 の書き戻し。
 - [Web 版](./web.md): news.konaito.com の一覧、号のページ、検索、出口（JSON、Markdown、Atom、llms.txt、一覧の API）、受け取りの API。
+- [状態の受け口と、取得と送信を別の台で動かす回](./state.md): `/api/state` の7口、取得の回の送り出し、`--state remote`、戻しと基準の送信の回。
