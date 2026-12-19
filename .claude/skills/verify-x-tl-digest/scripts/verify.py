@@ -32,6 +32,7 @@ CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 LOG_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (.*)$")
 
 WEB_SCENARIOS = ("web-local", "web-prod")
+STATE_SCENARIOS = ("state-local",)
 
 SCENARIOS = {
     "ja-old-config": {"title": "XおすすめTLの技術トレンド", "tz": "+09:00", "cjk": True, "web": False},
@@ -56,6 +57,8 @@ FAKE_TRENDS = {
                        "tweet_ids": ["1", "2"], "source_urls": ["https://example.com/exampledb-2-0"]}],
     "en": [{"title": "ExampleDB 2.0 released", "summary": "Summary.", "take": "Take.",
             "tweet_ids": ["1", "2"], "source_urls": ["https://example.com/exampledb-2-0"]}],
+    "state-local": [{"title": "ExampleDB 2.0 公開", "summary": "要約。", "take": "所感。",
+                     "tweet_ids": ["1", "2"], "source_urls": ["https://example.com/exampledb-2-0"]}],
 }
 
 
@@ -96,7 +99,7 @@ def dump_toml(cfg: dict, prefix: tuple[str, ...] = ()) -> str:
 
 def scenario_config(name: str) -> dict:
     cfg = tomllib.loads((REPO / "config.example.toml").read_text())
-    for key in ("language", "timezone", "keychain", "web"):
+    for key in ("language", "timezone", "keychain", "web", "state"):
         cfg.pop(key, None)
     cfg["keychain_account"] = "x-tl-digest-verify-nobody"
     if name == "en":
@@ -314,11 +317,17 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
     r = sub.add_parser("run")
-    r.add_argument("scenario", choices=sorted(SCENARIOS) + list(WEB_SCENARIOS))
+    r.add_argument("scenario", choices=sorted(SCENARIOS) + list(WEB_SCENARIOS) + list(STATE_SCENARIOS))
     r.add_argument("--fake-claude", action="store_true")
     args = parser.parse_args()
     if args.cmd == "doctor":
         return doctor()
+    if args.scenario in STATE_SCENARIOS:
+        if args.fake_claude:
+            parser.error("state-local は常に claude のにせものを使うので、--fake-claude は付けない")
+        import verify_state
+
+        return verify_state.run(REPO, evidence_root())
     if args.scenario in WEB_SCENARIOS:
         if args.fake_claude:
             parser.error("--fake-claude は web-local と web-prod には付けない")

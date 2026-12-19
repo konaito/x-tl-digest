@@ -122,7 +122,12 @@ export X_TL_DIGEST_MAIL_URL='https://script.google.com/macros/s/.../exec'
 export X_TL_DIGEST_MAIL_TOKEN='...'
 # Only when posting to the web archive
 export X_TL_DIGEST_WEB_TOKEN='...'
+# Only when fetching and sending run on different machines
+export X_TL_DIGEST_STATE_TOKEN='...'
+export X_TL_DIGEST_CF_AI_TOKEN='...'   # only on the machine that runs --state remote
 ```
+
+On a machine where you cannot place `config.toml`, put the whole `config.toml` in the environment variable `X_TL_DIGEST_CONFIG`. If `config.toml` exists, it is read instead.
 
 On macOS, X sometimes updates `ct0` and `digest.py` writes the new value back to the Keychain. Without the Keychain it cannot do that: it writes one line to the log and keeps using the value from the environment. When the cookies expire, update the file.
 
@@ -203,6 +208,9 @@ uv run digest.py --dry-run    # print what would be sent, without sending
 uv run digest.py --dry-run --email-preview mail.html   # also write the email HTML
 uv run digest.py --no-fetch   # skip fetching; use only what is already in the DB
 uv run digest.py --collect    # collect run: fetch and classify only, send nothing
+uv run digest.py --collect --no-classify   # collect run without classifying (fetching and sending on different machines)
+uv run digest.py --state remote            # send run that reads from the state API (fetching and sending on different machines)
+uv run digest.py --state remote --dry-run  # read the state API only; write nothing and send nothing
 ```
 
 ## Scheduling
@@ -237,6 +245,26 @@ Both jobs log to `logs/digest.log`. Per-run counts and Discord message IDs are r
 | `collect_failed` | A collect run failed |
 | `dry_run` | Run with `--dry-run` |
 | `classified_only` | Run with `--no-summary` |
+
+## Fetching and sending on different machines
+
+You can keep fetching X on your own Mac and run classification, summaries and sending on another machine, such as a container. The two machines hand rows over through the state API (`/api/state`) on the web archive's Worker. Its shape is in [web/STATE_API.md](web/STATE_API.md). Without a `[state]` section in `config.toml`, `digest.py` does not use the state API and works as described above.
+
+On the fetching machine, write `endpoint` and `source` under `[state]` in `config.toml`, and put the state API token in the Keychain item `x-tl-digest.state-token`. At the end of each collect run, `digest.py` sends the posts and the run result that have not reached the state API yet. It sends only posts fetched within `lookback_hours`, and skips posts that a send run has already used. If the state API cannot be reached, the collect run does not fail, and the next collect run sends again. With `--no-classify`, collect runs do not classify.
+
+On the sending machine, run `digest.py --state remote`. This run does not touch X and works in this order.
+
+1. It creates a send run in the state API. If a send run that started within the last 6 hours is `posted` or `running`, it does nothing and exits with code 0
+2. It reads the unsent posts, the collect run results and the unsent emails and issues from the state API into a temporary SQLite database
+3. It classifies unclassified posts with the Workers AI REST API and writes the results back. This needs `[clef] account_id` and a token that can call Workers AI (`X_TL_DIGEST_CF_AI_TOKEN`)
+4. From here it goes through the same selection, summary and sending as a local send run. Just before posting to Discord, it marks the posts as sent in the state API. If posting to Discord fails, it unmarks them
+5. Emails and issues that could not be delivered are kept in the state API instead of `data/`
+
+When the last collect run failed, or the last successful one is older than `[state] stale_hours` (3 by default), the Discord header shows a warning. `--dry-run` only reads the state API and writes neither the send run nor classifications. It reclassifies three classified posts from the state API with the REST API and logs the values and the time.
+
+The command and environment variables for running on [Yonabe](https://github.com/konaito/yonabe) as a fixed-command run are in [.yonabe/tasks.json](.yonabe/tasks.json). To switch from local send runs, stop the local send run, then run `uv run digest.py --state-baseline` once on the fetching machine. It makes your last local send run the baseline in the state API and marks the posts collected there so far as sent.
+
+To switch back to local send runs, stop the send runs on the other machine, then run `uv run digest.py --state-rollback` once on the fetching machine. It marks the posts the other machine sent as sent locally, copies the state API's classifications to local unclassified posts, and moves unsent emails and issues to `data/`. Then start the local send runs again.
 
 ## Running on Linux with cron
 
@@ -286,6 +314,8 @@ cd web
 bunx void deploy --platform cloudflare
 bunx void secret put NEWS_API_TOKEN
 ```
+
+When fetching and sending run on different machines, also set the state API token (`bunx void secret put STATE_API_TOKEN`), with a value different from `NEWS_API_TOKEN`. Without `STATE_API_TOKEN`, every `/api/state` route returns 401.
 
 Commit the new `web/void.lock.json`. After that, `.github/workflows/void-deploy.yml` deploys on every push to `main` that changes `web/`. It needs the repository secret `CLOUDFLARE_API_TOKEN`.
 

@@ -721,3 +721,44 @@ def test_fixtures_are_what_digest_sends():
                "VALUES ('s', 'f', 'collected', 1, 1, 0)")
     run = db.execute("SELECT * FROM runs").fetchone()
     assert set(digest.state_collect(run, "mac-mini")) == set(fixture("c1-collects")["collect"])
+
+
+# --- 戻し（#16 の論点9。受け口から手元の送信の回へ戻す） ---
+
+
+def test_state_rollback_marks_what_the_remote_side_sent(env, state):
+    env.fetches = [[1, 2, 3, 4], []]
+    del env.cfg["state"]
+    assert env.run("--collect") == 0             # 手元に4件。判定済み
+    enable_state(env)
+    env.execute("UPDATE tweets SET classified_at = NULL, p_tech = NULL, p_worth = NULL WHERE id IN ('3', '4')")
+    assert env.run("--collect", "--no-classify") == 0   # 4件を受け口に送る（新しく取った分は無い）
+    assert sorted(state.tweets) == ["1", "2", "3", "4"]
+    state.tweets["1"]["send_id"] = state.tweets["2"]["send_id"] = 1   # 受け口の側が 1 と 2 を送った
+    state.tweets["3"].update({"p_tech": 0.8, "p_worth": 0.7, "importance": 1.5, "classified_at": iso(state.now())})
+    state.pending[("mail", "20261219-200000")] = {"body": {"subject": "s", "body_text": "t", "body_html": "h",
+                                                           "to": ["agent@example.com"]}, "rejected": None}
+    state.pending[("web", "2026-12-19-2000")] = {"body": {"id": "2026-12-19-2000"}, "rejected": None}
+
+    assert env.run("--state-rollback") == 0
+
+    marked = {r["id"]: r["digest_run"] for r in env.sql("SELECT id, digest_run FROM tweets")}
+    boundary = env.last_run()
+    assert boundary["status"] == "skipped"
+    assert marked == {"1": boundary["id"], "2": boundary["id"], "3": None, "4": None}
+    three = env.sql("SELECT p_tech, p_worth, importance FROM tweets WHERE id = '3'")[0]
+    assert (three["p_tech"], three["p_worth"], three["importance"]) == (0.8, 0.7, 1.5), "受け口の判定の値を写す"
+    assert env.sql("SELECT classified_at FROM tweets WHERE id = '4'")[0]["classified_at"] is None
+    mail = json.loads((digest.PENDING_DIR / "20261219-200000.json").read_text())
+    assert mail["to"] == ["agent@example.com"]
+    assert json.loads((digest.PENDING_WEB_DIR / "2026-12-19-2000.json").read_text()) == {"id": "2026-12-19-2000"}
+    assert state.pending == {}, "手元に移した控えは受け口から消す"
+
+    env.fetches = [[]]
+    env.reject = set()
+    assert env.run() == 0                         # 戻した後の手元の送信の回
+    assert sorted(env.summaries[-1]) == ["3", "4"], "受け口の側が送った 1 と 2 は送り直さない"
+
+
+def test_state_rollback_needs_the_state_section(env, monkeypatch):
+    assert "[state] が無い" in exit_message(monkeypatch, "--state-rollback")

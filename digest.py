@@ -1331,6 +1331,47 @@ def write_baseline(cfg: dict) -> None:
     log(f"受け口に基準の送信の回を書いた: send_id={result['send_id']}（手元の {row['started_at']} に始まった回）")
 
 
+def rollback_from_state(cfg: dict) -> None:
+    """受け口を使う送信の回から、手元の送信の回へ戻す（#16 の論点9）。送信の回の Hook を止めた後に1回動かす。
+
+    lookback_hours 以内に受け口へ送った行のうち、受け口でもう未送信でない行は、受け口の側が送った行である。
+    その行に送った印を付け、受け口の判定の値と未送信の控えを手元に写し、集計の境目にする skipped の回を足す。
+    """
+    db = open_db()
+    ensure_push_columns(db)
+    api = StateApi(cfg)
+    lookback = min(max(int(cfg["summary"]["lookback_hours"]), 1), STATE_LOOKBACK_MAX_HOURS)
+    data = api.call("GET", f"/send-input?lookback_hours={lookback}")
+    unsent = {t["id"]: t for t in data.get("tweets", [])}
+    since = (datetime.now(timezone.utc) - timedelta(hours=lookback)).isoformat(timespec="seconds")
+    stamp = now_iso()
+    run_id = db.execute(
+        "INSERT INTO runs (started_at, finished_at, status, error) VALUES (?, ?, 'skipped', ?)",
+        (stamp, stamp, "受け口からの戻し"),
+    ).lastrowid
+    sent = [r["id"] for r in db.execute(
+        "SELECT id FROM tweets WHERE pushed_at IS NOT NULL AND digest_run IS NULL AND fetched_at >= ?", (since,)
+    ) if r["id"] not in unsent]
+    db.executemany("UPDATE tweets SET digest_run = ? WHERE id = ?", [(run_id, tid) for tid in sent])
+    copied = db.executemany(
+        """UPDATE tweets SET p_tech = ?, p_worth = ?, importance = ?, classified_at = ?
+           WHERE id = ? AND classified_at IS NULL""",
+        [(t["p_tech"], t["p_worth"], t["importance"], t["classified_at"], t["id"])
+         for t in unsent.values() if t.get("classified_at")],
+    ).rowcount
+    db.commit()
+    for item in data.get("pending", []):
+        if item["kind"] == "mail":
+            PENDING_DIR.mkdir(parents=True, exist_ok=True)
+            write_pending_email(PENDING_DIR / f"{item['key']}.json", item["body"])
+        else:
+            PENDING_WEB_DIR.mkdir(parents=True, exist_ok=True)
+            (PENDING_WEB_DIR / f"{item['key']}.json").write_text(json.dumps(item["body"], ensure_ascii=False))
+        api.call("DELETE", f"/pending/{item['kind']}/{item['key']}")
+    log(f"受け口から戻した: 受け口の側が送った {len(sent)}件に印を付け、判定の値を {copied}件写し、"
+        f"未送信の控えを {len(data.get('pending', []))}件 data/ に移した（境目の回 {run_id}）")
+
+
 def show_time(value: str) -> str:
     return f"{datetime.fromisoformat(value).astimezone(TZ):%m/%d %H:%M}"
 
@@ -1607,6 +1648,8 @@ def main() -> None:
                         help="remote: 取得をせず、[state] の受け口から行を読んで判定、要約、送信をする")
     parser.add_argument("--state-baseline", action="store_true",
                         help="切り替えのとき、手元の最後の送信の回を受け口の基準の送信の回として書く")
+    parser.add_argument("--state-rollback", action="store_true",
+                        help="戻すとき、受け口の側が送った行に手元で印を付け、判定の値と未送信の控えを手元に写す")
     args = parser.parse_args()
     if args.collect and (args.dry_run or args.no_summary or args.email_preview or args.issue_preview):
         parser.error("--collect は --dry-run、--no-summary、--email-preview、--issue-preview と一緒に使えない")
@@ -1614,13 +1657,15 @@ def main() -> None:
         parser.error("--no-classify は --collect と一緒に使う")
     if args.state == "remote" and (args.collect or args.no_summary):
         parser.error("--state remote は --collect、--no-summary と一緒に使えない")
-    if args.state_baseline and (args.collect or args.dry_run or args.no_summary or args.state == "remote"):
-        parser.error("--state-baseline はほかの回の引数と一緒に使えない")
+    one_shot = args.state_baseline or args.state_rollback
+    if one_shot and (args.collect or args.dry_run or args.no_summary or args.state == "remote"
+                     or (args.state_baseline and args.state_rollback)):
+        parser.error("--state-baseline と --state-rollback はほかの回の引数と一緒に使えない")
 
     cfg = load_config()
     apply_settings(cfg)
-    if (args.state == "remote" or args.state_baseline) and "state" not in cfg:
-        sys.exit("config.toml に [state] が無い。--state remote と --state-baseline は状態の受け口を使う")
+    if (args.state == "remote" or one_shot) and "state" not in cfg:
+        sys.exit("config.toml に [state] が無い。--state remote、--state-baseline、--state-rollback は状態の受け口を使う")
 
     def warn(text: str) -> None:
         """Discord に1行の警告を送る。--dry-run では送らない。警告を送れなくても処理は止めない。"""
@@ -1646,6 +1691,9 @@ def main() -> None:
     with lock:
         if args.state_baseline:
             write_baseline(cfg)
+            return
+        if args.state_rollback:
+            rollback_from_state(cfg)
             return
         kind = "取得だけの回" if args.collect else "判定までの回" if args.no_summary else "送信の回"
         if args.state == "remote":

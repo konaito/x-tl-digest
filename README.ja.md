@@ -120,7 +120,12 @@ export X_TL_DIGEST_MAIL_URL='https://script.google.com/macros/s/.../exec'
 export X_TL_DIGEST_MAIL_TOKEN='...'
 # Web 版にも載せるときだけ
 export X_TL_DIGEST_WEB_TOKEN='...'
+# 取得と送信を別の台で動かすときだけ
+export X_TL_DIGEST_STATE_TOKEN='...'
+export X_TL_DIGEST_CF_AI_TOKEN='...'   # --state remote の台だけ
 ```
+
+`config.toml` を置けない台では、`config.toml` の全文を環境変数 `X_TL_DIGEST_CONFIG` に入れる。`config.toml` があれば、そちらを読む。
 
 X は `ct0` を更新することがある。macOS では `digest.py` が新しい値を Keychain に書き戻す。Keychain が無い環境では書き戻さず、ログに1行残して環境変数の値を使い続ける。cookie が切れたら、このファイルを書き換える。
 
@@ -201,6 +206,9 @@ uv run digest.py --dry-run    # 送らずに、送る内容を表示する
 uv run digest.py --dry-run --email-preview mail.html   # メールの HTML も書き出す
 uv run digest.py --no-fetch   # TL を取得せず、DB にある分だけで処理する
 uv run digest.py --collect    # 取得だけの回。取得と判定だけを行い、何も送らない
+uv run digest.py --collect --no-classify   # 取得だけの回。判定もしない（取得と送信を別の台で動かすとき）
+uv run digest.py --state remote            # 受け口から読む送信の回（取得と送信を別の台で動かすとき）
+uv run digest.py --state remote --dry-run  # 受け口を読むだけで、何も書かず、何も送らない
 ```
 
 ## 定期実行
@@ -235,6 +243,26 @@ launchd で動かすときは、リポジトリを `~/Documents` の外に置く
 | `collect_failed` | 取得だけの回が失敗した |
 | `dry_run` | `--dry-run` で実行した |
 | `classified_only` | `--no-summary` で実行した |
+
+## 取得と送信を別の台で動かす
+
+X の取得を手元の Mac に残し、判定、要約、送信を別の台（コンテナなど）で動かせる。2つの台は、Web 版の Worker にある状態の受け口（`/api/state`）で行を受け渡す。口の形は [web/STATE_API.md](web/STATE_API.md) にある。`config.toml` に `[state]` が無ければ、`digest.py` は受け口を使わず、ここまでの節のとおりに動く。
+
+取得の台では、`config.toml` に `[state]` の `endpoint` と `source` を書き、受け口の token を Keychain の `x-tl-digest.state-token` に入れる。取得だけの回は、終わりに、まだ送っていない投稿と回の結果を受け口に送る。送るのは `lookback_hours` 以内に取った投稿で、送信の回がもう使った投稿は送らない。受け口に届かなくても取得の回は失敗にせず、次の取得の回が送り直す。`--no-classify` を付けると、取得の回は判定をしない。
+
+送信の台では、`digest.py --state remote` を動かす。この回は X に触れず、次の順に動く。
+
+1. 受け口に送信の回を作る。6時間以内に始まった送信の回が `posted` か `running` なら、何もせずに終了コード0で終わる
+2. 受け口から、まだ送っていない投稿、取得の回の結果、未送信のメールと号を読み、一時の sqlite に入れる
+3. 判定前の投稿を Workers AI の REST で判定し、判定の値を受け口に書き戻す。`[clef] account_id` と、Workers AI を呼べる token（`X_TL_DIGEST_CF_AI_TOKEN`）が要る
+4. ここからは手元の送信の回と同じ選び出し、要約、送信を通る。Discord に送る直前に、送る投稿を受け口で送った扱いにする。Discord に送れなければ、送った扱いを戻す
+5. 届かなかったメールと号は、`data/` ではなく受け口に控える
+
+最後の取得の回が失敗していたときと、最後に取得できた回が `[state] stale_hours`（既定3時間）より前のときは、Discord のヘッダに警告を出す。`--dry-run` は受け口を読むだけで、送信の回も判定の値も書かない。受け口の判定済みの3件を REST で判定し直し、値と時間をログに出す。
+
+[Yonabe](https://github.com/konaito/yonabe) の決まった命令の run で動かすときの命令と環境変数は、[.yonabe/tasks.json](.yonabe/tasks.json) にある。手元の送信の回から切り替えるときは、手元の送信の回を止めた後に、取得の台で `uv run digest.py --state-baseline` を1回動かす。手元の最後の送信の回を受け口の基準にし、それまでに受け口にたまった投稿を送った扱いにする。
+
+手元の送信の回へ戻すときは、別の台の送信の回を止めた後に、取得の台で `uv run digest.py --state-rollback` を1回動かす。受け口の側が送った投稿に手元で送った印を付け、受け口の判定の値を手元の判定前の投稿に写し、未送信のメールと号を `data/` に移す。そのうえで手元の送信の回を動かし始める。
 
 ## Linux で cron から動かす
 
@@ -284,6 +312,8 @@ cd web
 bunx void deploy --platform cloudflare
 bunx void secret put NEWS_API_TOKEN
 ```
+
+取得と送信を別の台で動かすときは、状態の受け口の token も入れる（`bunx void secret put STATE_API_TOKEN`）。`NEWS_API_TOKEN` とは別の値にする。`STATE_API_TOKEN` が無い間、`/api/state` の口は全部 401 を返す。
 
 新しくできた `web/void.lock.json` をコミットすると、以後は `web/` を変えた `main` への push ごとに `.github/workflows/void-deploy.yml` がデプロイする。この workflow には、repo の secret の `CLOUDFLARE_API_TOKEN` が要る。
 

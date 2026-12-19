@@ -561,7 +561,8 @@ def wait_ready(server: subprocess.Popen, base: str, seconds: float = 90) -> bool
     return False
 
 
-def start_local(repo: Path, scratch: Path, evid: Path, rec: Recorder, summary: dict, token: str) -> subprocess.Popen | None:
+def start_local(repo: Path, scratch: Path, evid: Path, rec: Recorder, summary: dict, token: str,
+                extra_env: dict[str, str] | None = None) -> subprocess.Popen | None:
     if not rec.check("使い捨てのディレクトリが空で始まる", not any(scratch.iterdir()), str(scratch)):
         return None
     summary["copied"] = copy_web(repo, scratch)
@@ -575,7 +576,7 @@ def start_local(repo: Path, scratch: Path, evid: Path, rec: Recorder, summary: d
     if not rec.check("void db migrate が使い捨てのディレクトリの .void に手元の D1 を作る",
                      migrate.returncode == 0 and any("/d1/" in f for f in d1_files), summary["migrate"]):
         return None
-    (scratch / ".env").write_text(f"NEWS_API_TOKEN={token}\n")
+    (scratch / ".env").write_text(f"NEWS_API_TOKEN={token}\n" + "".join(f"{k}={v}\n" for k, v in (extra_env or {}).items()))
     (scratch / ".env").chmod(0o600)
     (scratch / "verify.vite.config.ts").write_text(
         'import { mergeConfig } from "vite";\nimport base from "./vite.config.ts";\n\n'
