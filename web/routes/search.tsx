@@ -1,6 +1,7 @@
 import { defineHandler } from "void";
 import { htmlResponse } from "../src/respond";
-import { SEARCH_MAX_LENGTH, SEARCH_MIN_LENGTH, searchIssues } from "../src/store";
+import { SEARCH_MAX_LENGTH, SEARCH_MIN_LENGTH } from "../src/limits";
+import { searchIssues } from "../src/store";
 import { matchTopics } from "../src/search";
 import { SearchPage } from "../src/ui";
 

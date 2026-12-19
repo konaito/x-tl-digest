@@ -52,7 +52,7 @@ export function Layout({ title, description, page, lang = "ja", alternates = [],
             </form>
           </div>
         </header>
-        <main class="shell">{children}</main>
+        <main class="shell site-main">{children}</main>
         <footer class="site-footer">
           <div class="shell">
             <a href="/">バックナンバー</a>

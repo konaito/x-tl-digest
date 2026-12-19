@@ -1,0 +1,51 @@
+name: Deploy web to Cloudflare
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - ".github/workflows/void-deploy.yml"
+
+concurrency:
+  group: void-cloudflare-deploy-${{ github.repository }}-${{ github.ref }}
+  # 走っているデプロイを後の push で中断させない。中断すると 0% の版が残り、次が superseded で止まる
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+          check-latest: true
+      - run: bun install --frozen-lockfile
+      - run: bunx tsc --noEmit
+      - run: bun test tests
+      # NEWS_DOMAIN が無いと void.config.ts は workers.dev に出す設定になり、本番のカスタムドメインを外しかねない
+      - name: Require NEWS_DOMAIN
+        env:
+          NEWS_DOMAIN: ${{ vars.NEWS_DOMAIN }}
+        run: test -n "$NEWS_DOMAIN" || { echo "::error::repo variable NEWS_DOMAIN is not set"; exit 1; }
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          NEWS_DOMAIN: ${{ vars.NEWS_DOMAIN }}
+        run: bunx void deploy --platform cloudflare
+      - name: Upload Void deploy logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: void-deploy-logs
+          path: ~/.void/logs/
+          if-no-files-found: warn
+          retention-days: 7

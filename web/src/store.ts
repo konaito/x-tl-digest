@@ -1,6 +1,8 @@
 import { issues } from "@schema";
 import { asc, db, desc, eq, gt, lt, sql } from "void/db";
 import { type Issue, searchTextOf } from "./issue";
+import { SEARCH_LIMIT } from "./limits";
+import { escapeLike } from "./search";
 
 export type IssueSummary = {
   id: string;
@@ -10,12 +12,6 @@ export type IssueSummary = {
   topicCount: number;
   topicTitles: string[];
 };
-
-export const PAGE_SIZE = 40;
-export const FEED_SIZE = 20;
-export const SEARCH_LIMIT = 30;
-export const SEARCH_MIN_LENGTH = 2;
-export const SEARCH_MAX_LENGTH = 100;
 
 const summaryColumns = {
   id: issues.id,
@@ -81,10 +77,6 @@ export async function neighbors(id: string): Promise<{ older?: IssueSummary; new
 export async function latestIssues(limit: number): Promise<Issue[]> {
   const rows = await db.select({ body: issues.body }).from(issues).orderBy(desc(issues.id)).limit(limit);
   return rows.map((row) => JSON.parse(row.body) as Issue);
-}
-
-export function escapeLike(value: string): string {
-  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
 export async function searchIssues(query: string): Promise<Issue[]> {

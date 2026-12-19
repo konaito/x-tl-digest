@@ -1,5 +1,6 @@
 import { type Issue, issueTime } from "./issue";
-import { FEED_SIZE, type IssueSummary } from "./store";
+import { FEED_SIZE } from "./limits";
+import type { IssueSummary } from "./store";
 
 export const SITE = {
   name: "x-tl-digest",

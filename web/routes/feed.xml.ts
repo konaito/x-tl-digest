@@ -1,6 +1,7 @@
 import { defineHandler } from "void";
 import { textResponse } from "../src/respond";
-import { FEED_SIZE, latestIssues } from "../src/store";
+import { FEED_SIZE } from "../src/limits";
+import { latestIssues } from "../src/store";
 import { atomFeed } from "../src/text";
 
 export const GET = defineHandler(async (c) => {

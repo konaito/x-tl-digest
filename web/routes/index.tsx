@@ -1,7 +1,8 @@
 import { defineHandler } from "void";
 import { isIssueId } from "../src/issue";
 import { htmlResponse } from "../src/respond";
-import { listIssues, PAGE_SIZE } from "../src/store";
+import { PAGE_SIZE } from "../src/limits";
+import { listIssues } from "../src/store";
 import { IndexPage } from "../src/ui";
 
 export const GET = defineHandler(async (c) => {

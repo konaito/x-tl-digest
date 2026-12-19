@@ -1,0 +1,35 @@
+name: Check web
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - ".github/workflows/web-check.yml"
+      - ".github/workflows/void-deploy.yml"
+
+concurrency:
+  group: web-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+          check-latest: true
+      - run: bun install --frozen-lockfile
+      - run: bunx tsc --noEmit
+      - run: bun test tests
+      - name: Build
+        env:
+          NODE_ENV: production
+        run: bun run build

@@ -233,6 +233,37 @@ PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 Create the log directory once with `mkdir -p logs`. The hours in the crontab are in the time zone that cron uses, usually the system time zone. `timezone` in `config.toml` does not change them. Before the first scheduled run, run `uv run digest.py --dry-run` in a shell where you have loaded the same file and `PATH`.
 
+## Web archive
+
+`web/` holds an optional website that publishes every digest as a back issue. The author's copy runs at <https://news.konaito.com>, open to anyone without signing in.
+
+- `/`: the list of issues, newest first
+- `/issues/<id>`: one issue, with each topic's summary, the AI's take, key posts, and sources. It links to the previous and next issues
+- `/search?q=<words>`: topics whose title, summary, or take contain the words, across all issues
+- `/feed.xml` (Atom), `/issues/<id>.md`, `/issues/<id>.json`, `/api/issues`, and `/llms.txt`: the same content for feed readers and AI agents
+
+The `id` of an issue is its send time in Japan time, as `YYYY-MM-DD-HHMM`. New issues come in through `POST /api/issues` with `Authorization: Bearer <token>` and one issue as the JSON body. The shape of an issue is `IssueSchema` in [web/src/issue.ts](web/src/issue.ts). A new `id` returns 201, the same `id` again overwrites the issue and returns 200, a wrong shape returns 400, and a missing or wrong token returns 401.
+
+The site is a [Void](https://void.cloud) app on Cloudflare Workers, and it stores the issues in D1. To run it on your machine:
+
+```sh
+cd web
+bun install
+bunx void db migrate
+echo "NEWS_API_TOKEN=$(openssl rand -hex 32)" > .env
+bunx vite    # http://127.0.0.1:5317
+```
+
+To publish your own copy, delete `web/void.lock.json` first. It records the author's D1 database, and the first deploy without it creates a new one. Then deploy once from your machine and set the token:
+
+```sh
+cd web
+NEWS_DOMAIN=news.example.com CLOUDFLARE_ACCOUNT_ID=<your account id> bunx void deploy --platform cloudflare
+bunx void secret put NEWS_API_TOKEN
+```
+
+`NEWS_DOMAIN` must be a host name in a zone on the same Cloudflare account. Without it, the site goes to workers.dev. Commit the new `web/void.lock.json`. After that, `.github/workflows/void-deploy.yml` deploys on every push to `main` that changes `web/`. It needs the repository secret `CLOUDFLARE_API_TOKEN` and the repository variables `NEWS_DOMAIN` and `CLOUDFLARE_ACCOUNT_ID`.
+
 ## Tests
 
 ```sh

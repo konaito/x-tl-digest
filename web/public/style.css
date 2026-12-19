@@ -111,7 +111,7 @@ input:focus-visible {
   cursor: pointer;
 }
 
-main {
+.site-main {
   padding-top: 32px;
   padding-bottom: 48px;
 }
@@ -155,7 +155,7 @@ main {
 
 .issue-row {
   display: grid;
-  grid-template-columns: 64px 1fr;
+  grid-template-columns: 96px 1fr;
   gap: 16px;
   padding: 16px 0;
   border-bottom: 1px solid var(--border);
@@ -176,6 +176,7 @@ main {
 
 .issue-count {
   display: block;
+  white-space: nowrap;
   color: var(--muted-foreground);
   font-size: 14px;
   font-weight: 400;
@@ -184,6 +185,7 @@ main {
 .issue-headlines {
   margin: 0;
   padding-left: 20px;
+  list-style: disc;
   font-size: 16px;
   line-height: 1.6;
 }
@@ -371,7 +373,7 @@ main {
 }
 
 @media (max-width: 480px) {
-  main {
+  .site-main {
     padding-top: 24px;
   }
 
