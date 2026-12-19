@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS tweets (
   retweets INTEGER,
   views INTEGER,
   urls TEXT,
+  images TEXT,
   fetched_at TEXT,
   p_tech REAL,
   p_worth REAL,
@@ -403,6 +404,9 @@ def open_db() -> sqlite3.Connection:
     db = sqlite3.connect(DB_PATH)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
+    if "images" not in {r[1] for r in db.execute("PRAGMA table_info(tweets)")}:
+        db.execute("ALTER TABLE tweets ADD COLUMN images TEXT")
+        db.commit()
     return db
 
 
@@ -431,6 +435,40 @@ def acquire_lock(wait_sec: float) -> TextIO | None:
 
 # --- 取得 ---
 
+# Web 版と取り決めた投稿の画像（#38）。
+POST_IMAGES_MAX = 4
+POST_IMAGE_HOST = "pbs.twimg.com"
+
+
+def post_images(urls: list) -> list[str]:
+    kept = []
+    for url in urls:
+        if not isinstance(url, str) or url in kept:
+            continue
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            continue
+        if parts.scheme == "https" and parts.hostname == POST_IMAGE_HOST:
+            kept.append(url)
+    return kept[:POST_IMAGES_MAX]
+
+
+def stored_images(value: str | None) -> list[str]:
+    try:
+        urls = json.loads(value) if value else []
+    except ValueError:
+        return []
+    return post_images(urls) if isinstance(urls, list) else []
+
+
+def media_urls(tweet) -> list[str]:
+    try:
+        return [m.media_url for m in tweet.media]
+    except Exception as e:  # 画像を読めない投稿も、本文はメールと Discord に出す
+        log(f"投稿 {tweet.id} の画像を読めなかったので、画像なしで残す: {e!r}")
+        return []
+
 
 def to_row(tweet, fetched_at: str) -> dict:
     # RT は元ツイートの id と本文で持つ。同じ投稿が RT 経由で何度流れてきても1件にまとまる。
@@ -455,6 +493,7 @@ def to_row(tweet, fetched_at: str) -> dict:
         "retweets": src.retweet_count,
         "views": int(views) if views else None,
         "urls": json.dumps(urls, ensure_ascii=False),
+        "images": json.dumps(post_images(media_urls(src))),
         "fetched_at": fetched_at,
     }
 
@@ -496,9 +535,10 @@ def insert_tweets(db: sqlite3.Connection, rows: list[dict]) -> int:
     before = db.total_changes
     db.executemany(
         """INSERT OR IGNORE INTO tweets
-           (id, author, author_name, text, quoted_text, lang, created_at, likes, retweets, views, urls, fetched_at)
+           (id, author, author_name, text, quoted_text, lang, created_at, likes, retweets, views, urls, images,
+            fetched_at)
            VALUES (:id, :author, :author_name, :text, :quoted_text, :lang, :created_at, :likes, :retweets, :views,
-                   :urls, :fetched_at)""",
+                   :urls, :images, :fetched_at)""",
         rows,
     )
     db.commit()
@@ -1219,6 +1259,15 @@ def resend_pending_emails(mail_cfg: dict, store=None) -> None:
 # --- Web 版 ---
 
 
+def issue_post(tid: str, row: sqlite3.Row) -> dict:
+    post = {"author": row["author"], "url": f"https://x.com/{row['author']}/status/{tid}",
+            "text": one_line(row["text"], 280)}
+    images = stored_images(row["images"])
+    if images:
+        post["images"] = images
+    return post
+
+
 def build_issue(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: str, now: datetime) -> dict:
     """Web 版の受け取り API に送る号。
 
@@ -1227,11 +1276,7 @@ def build_issue(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: st
     sent_at = now.replace(second=0, microsecond=0)
     topics = []
     for trend in trends:
-        posts = [
-            {"author": rows[tid]["author"], "url": f"https://x.com/{rows[tid]['author']}/status/{tid}",
-             "text": one_line(rows[tid]["text"], 280)}
-            for tid in trend["tweet_ids"]
-        ]
+        posts = [issue_post(tid, rows[tid]) for tid in trend["tweet_ids"]]
         topics.append({"title": trend["title"], "url": posts[0]["url"], "summary": trend["summary"],
                        "take": trend["take"], "posts": posts, "sources": trend["source_urls"],
                        "keywords": clean_keywords(trend.get("keywords", []))})

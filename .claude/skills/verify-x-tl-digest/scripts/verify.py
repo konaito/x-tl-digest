@@ -51,6 +51,8 @@ POSTS = [
      ["https://example.com/samplecli-1-5"]),
     ("4", "someone", "今日のお昼はカレーだった。", []),
 ]
+POST_IMAGES = {"1": ["https://pbs.twimg.com/media/verify-exampledb-1.jpg",
+                     "https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/verify-exampledb-2.jpg"]}
 
 FAKE_TRENDS = {
     "ja-old-config": [{"title": "ExampleDB 2.0 公開", "summary": "要約。", "take": "所感。",
@@ -123,9 +125,10 @@ def seed_db(path: Path, schema: str) -> None:
     for i, (tid, author, text, urls) in enumerate(POSTS):
         db.execute(
             """INSERT INTO tweets (id, author, author_name, text, quoted_text, lang, created_at, likes, retweets, views,
-               urls, fetched_at, p_tech, p_worth, importance, classified_at)
-               VALUES (?, ?, ?, ?, NULL, 'ja', ?, 10, 1, 1000, ?, ?, 0.9, 0.9, ?, ?)""",
-            (tid, author, author, text, now, json.dumps(urls), now, 3.0 - i * 0.1, now),
+               urls, images, fetched_at, p_tech, p_worth, importance, classified_at)
+               VALUES (?, ?, ?, ?, NULL, 'ja', ?, 10, 1, 1000, ?, ?, ?, 0.9, 0.9, ?, ?)""",
+            (tid, author, author, text, now, json.dumps(urls), json.dumps(POST_IMAGES.get(tid, [])), now,
+             3.0 - i * 0.1, now),
         )
     db.commit()
     db.close()
@@ -258,6 +261,7 @@ def run(scenario: str, fake_claude: bool) -> int:
                 "Web版の号のトピック数が embed の数と同じ": issue is not None and len(issue["topics"]) == len(titles),
                 "Web版の号の keywords が取り決め（最大5語、1〜40字、照合キーで重ならない）に合う": (
                     issue is not None and all(keywords_ok(digest, t.get("keywords")) for t in issue["topics"])),
+                "Web版の号の posts の images が、画像のある投稿にだけ入っている": images_ok(issue),
             }
             if not fake_claude:
                 web_checks["Web版の号の keywords に語が1つ以上ある"] = (
@@ -291,6 +295,12 @@ def run(scenario: str, fake_claude: bool) -> int:
         return 0 if all(checks.values()) else 1
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def images_ok(issue: dict | None) -> bool:
+    posts = [p for t in (issue or {}).get("topics", []) for p in t["posts"]]
+    expected = {p["url"]: POST_IMAGES.get(p["url"].rsplit("/", 1)[-1]) for p in posts}
+    return any(expected.values()) and all(p.get("images") == expected[p["url"]] for p in posts)
 
 
 def doctor() -> int:
