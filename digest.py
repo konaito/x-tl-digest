@@ -728,8 +728,8 @@ def keywords_url(endpoint: str, limit: int = KNOWN_KEYWORDS_LIMIT) -> str:
 
 def fetch_known_keywords(web_cfg: dict) -> list[str]:
     """Web 版の索引の上位語を読む。読めなければ空にして、要約と送信を止めない。"""
-    req = urllib.request.Request(keywords_url(web_cfg["endpoint"]), headers={"User-Agent": "x-tl-digest"})
     try:
+        req = urllib.request.Request(keywords_url(web_cfg["endpoint"]), headers={"User-Agent": "x-tl-digest"})
         with urllib.request.urlopen(req, timeout=KNOWN_KEYWORDS_TIMEOUT_SEC) as res:
             data = json.loads(res.read().decode("utf-8", "replace"))
     except (OSError, ValueError, http.client.HTTPException) as e:

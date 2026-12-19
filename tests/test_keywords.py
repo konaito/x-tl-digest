@@ -262,3 +262,18 @@ def test_post_issue_logs_keywords_dropped_by_the_web(monkeypatch, capsys, body, 
     out = capsys.readouterr().out
     assert ("Web版が取り決めに合わない keywords を 3語 捨てて載せた: 2026-12-19-1000" in out) is logged
     assert ("keywords" in out) is logged
+
+
+@pytest.mark.parametrize("endpoint", ["news.example.com/api/issues", "ftp//broken"])
+def test_send_run_goes_on_when_the_endpoint_is_not_a_url(env, claude, web, monkeypatch, endpoint):
+    calls = []
+    env.cfg["web"]["endpoint"] = endpoint
+    monkeypatch.setattr(digest, "fetch_known_keywords", REAL_FETCH_KNOWN_KEYWORDS)
+    monkeypatch.setattr(digest.urllib.request, "urlopen", fake_urlopen(calls, {"ok": True, "keywords": []}))
+    monkeypatch.setattr(digest, "post_issue", lambda *args: (_ for _ in ()).throw(digest.WebError("bad url", None)))
+
+    assert collect_then_send(env) == 0
+
+    assert calls == []
+    assert len(claude.prompts) == 1 and len(env.mails) == 1
+    assert env.last_run()["status"] == "posted"

@@ -322,6 +322,32 @@ def test_check_finds_an_original_that_already_had_keywords(run_dir):
     assert any("原本にすでに keywords がある" in p for p in problems)
 
 
+# --- rename ---
+
+
+def test_rename_rewrites_words_and_recounts_the_report(run_dir):
+    stats = tool.rename(run_dir, [("oidc", "OpenID Connect"), ("CI/CD", "Claude Code")])
+
+    assert [t["keywords"] for t in read(run_dir, "with-keywords", "2026-12-19-2000")["topics"]] == [
+        ["Claude Code"], ["Claude Code", "OpenID Connect"]]
+    assert stats["manual_renames"] == [{"from": "oidc", "to": "OpenID Connect"}, {"from": "CI/CD", "to": "Claude Code"}]
+    assert stats["top"][0] == {"keyword": "Claude Code", "count": 3}
+    assert stats["distinct_keywords"] == 2
+    assert json.loads((run_dir / "report.json").read_text()) == stats
+    assert "- oidc → OpenID Connect" in (run_dir / "report.md").read_text()
+    assert tool.check_run(run_dir)[0] == []
+
+    again = tool.rename(run_dir, [("OpenID Connect", "OIDC")])
+
+    assert [r["to"] for r in again["manual_renames"]] == ["OpenID Connect", "Claude Code", "OIDC"]
+
+
+@pytest.mark.parametrize("text", ["OIDC", "=OIDC", "OIDC=", " = "])
+def test_rename_pairs_need_both_words(text):
+    with pytest.raises(tool.argparse.ArgumentTypeError):
+        tool.parse_pair(text)
+
+
 # --- post ---
 
 

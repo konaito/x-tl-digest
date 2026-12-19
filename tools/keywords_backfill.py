@@ -3,11 +3,13 @@
 使い方:
     uv run python tools/keywords_backfill.py build [--base https://news.konaito.com] [--model sonnet]
     uv run python tools/keywords_backfill.py check <実行のディレクトリ>
+    uv run python tools/keywords_backfill.py rename <実行のディレクトリ> <元の語>=<新しい語> ...
     uv run python tools/keywords_backfill.py post <実行のディレクトリ> --base <Web 版の URL>
 
 build は Web 版に GET だけを送る。号の一覧と各号の JSON を取り、原本を original/ に残し、keywords が1語も無い号だけを選ぶ。
 選んだ号の全トピックを1回の claude -p に見せて keywords を付け、表記ゆれをまとめる回をもう1回通し、with-keywords/ に書く。
 置き場は本体の checkout の artifacts/keywords-backfill/<実行時刻>/ で、実行ごとに新しく作るので何度流してもよい。
+rename は with-keywords/ の語を書き換え、記録を renames.json に足し、report を書き直す。
 post は check と同じ確かめを全部の号で通してから、with-keywords/ の号を POST /api/issues に1件ずつ送る。
 """
 
@@ -409,7 +411,7 @@ def near_pairs(spellings: dict[str, str]) -> list[dict]:
 
 
 def summarize_run(issues: list[dict], selected: list[dict], dropped: int, aliases: dict[str, str],
-                  merges: list[dict] | None = None) -> dict:
+                  merges: list[dict] | None = None, renames: list[dict] | None = None) -> dict:
     topics = [t for issue in selected for t in issue["topics"]]
     counts: Counter[str] = Counter()
     spellings: dict[str, str] = {}
@@ -431,6 +433,7 @@ def summarize_run(issues: list[dict], selected: list[dict], dropped: int, aliase
         "dropped_by_rules": dropped,
         "aliases_applied": [{"from": k, "to": v} for k, v in sorted(aliases.items())],
         "spelling_merges": merges or [],
+        "manual_renames": renames or [],
         "top": [{"keyword": spellings[k], "count": n} for k, n in counts.most_common(TOP_N)],
         "near_pairs": near_pairs(spellings),
         "all": [{"keyword": spellings[k], "count": n} for k, n in counts.most_common()],
@@ -451,6 +454,8 @@ def report_markdown(stats: dict) -> str:
     lines += [f"{n}. {w['keyword']}（{w['count']}）" for n, w in enumerate(stats["top"], 1)]
     lines += ["", "## まとめた表記ゆれ", ""] + [f"- {a['from']} → {a['to']}" for a in stats["aliases_applied"]]
     lines += ["", "## 空白と記号でそろえた語", ""] + [f"- {m['from']} → {m['to']}" for m in stats["spelling_merges"]]
+    lines += ["", "## 手で書き換えた語（rename）", ""] + [
+        f"- {r['from']} → {r['to']}" for r in stats.get("manual_renames", [])]
     lines += ["", "## 照合キーが近い語の組", ""] + [f"- {p['a']} / {p['b']}（{p['reason']}）" for p in stats["near_pairs"]]
     return "\n".join(lines) + "\n"
 
@@ -517,6 +522,38 @@ def build(base: str, out_root: Path, runner: Runner, get: Getter = http_get, max
     return run_dir
 
 
+def rename(run_dir: Path, pairs: list[tuple[str, str]]) -> dict:
+    """with-keywords/ の語を照合キーで書き換え、取り決めに合わせ直し、report を送る JSON から数え直す。"""
+    table = {digest.keyword_key(src): dst for src, dst in pairs}
+    previous = json.loads((run_dir / "report.json").read_text())
+    renames = previous.get("manual_renames", []) + [{"from": src, "to": dst} for src, dst in pairs]
+    issues = [json.loads(p.read_text()) for p in sorted((run_dir / "original").glob("*.json"))]
+    selected = []
+    for path in sorted((run_dir / "with-keywords").glob("*.json")):
+        issue = json.loads(path.read_text())
+        for topic in issue["topics"]:
+            topic["keywords"] = digest.clean_keywords(
+                [table.get(digest.keyword_key(w), w) for w in topic["keywords"]])
+        write_json(path, issue)
+        selected.append(issue)
+    aliases = {a["from"]: a["to"] for a in previous.get("aliases_applied", [])}
+    stats = summarize_run(issues, selected, previous.get("dropped_by_rules", 0), aliases,
+                          previous.get("spelling_merges", []), renames)
+    write_json(run_dir / "report.json", stats)
+    (run_dir / "report.md").write_text(report_markdown(stats))
+    problems, _ = check_run(run_dir)
+    if problems:
+        raise BackfillError("書き換えた号が取り決めに合わない:\n" + "\n".join(problems[:50]))
+    return stats
+
+
+def parse_pair(text: str) -> tuple[str, str]:
+    src, sep, dst = text.partition("=")
+    if not sep or not src.strip() or not dst.strip():
+        raise argparse.ArgumentTypeError(f"<元の語>=<新しい語> の形にする: {text!r}")
+    return src.strip(), dst.strip()
+
+
 def post(run_dir: Path, base: str, send: Callable[[str, str, dict], int] | None = None) -> int:
     problems, issues = check_run(run_dir)
     if problems:
@@ -540,6 +577,9 @@ def main() -> None:
     b.add_argument("--out-root", type=Path, default=None, help="置き場。既定は本体の checkout の artifacts/keywords-backfill")
     c = sub.add_parser("check", help="with-keywords/ の号を取り決めと原本に照らして確かめる")
     c.add_argument("run_dir", type=Path)
+    r = sub.add_parser("rename", help="with-keywords/ の語を書き換え、report を数え直す")
+    r.add_argument("run_dir", type=Path)
+    r.add_argument("pairs", nargs="+", type=parse_pair, metavar="元の語=新しい語")
     p = sub.add_parser("post", help="確かめてから、with-keywords/ の号を POST /api/issues に送る")
     p.add_argument("run_dir", type=Path)
     p.add_argument("--base", required=True, help="送る先の Web 版の URL")
@@ -554,6 +594,9 @@ def main() -> None:
             if problems:
                 sys.exit("\n".join(problems))
             print(f"{len(issues)}号、問題なし")
+        elif args.command == "rename":
+            stats = rename(args.run_dir, args.pairs)
+            print(f"語の種類 {stats['distinct_keywords']}、1回しか出ない語 {stats['singleton_ratio']:.1%}")
         else:
             print(f"{post(args.run_dir, args.base)}号を送った")
     except BackfillError as e:
