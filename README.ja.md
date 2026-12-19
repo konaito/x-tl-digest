@@ -231,6 +231,37 @@ PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 ログのディレクトリは、最初に `mkdir -p logs` で作っておく。crontab の時刻は cron の時刻帯で決まり、ふつうは OS の時刻帯である。`config.toml` の `timezone` では変わらない。初めて定期実行に任せる前に、同じファイルと `PATH` を読み込んだシェルで `uv run digest.py --dry-run` を1回流しておく。
 
+## Web 版
+
+`web/` は、送った号をバックナンバーとして公開するサイトである。使うかどうかは選べる。作者の分は <https://news.konaito.com> で動いており、ログインなしで誰でも読める。
+
+- `/`: 号の一覧。新しい順に並ぶ
+- `/issues/<id>`: 号のページ。トピックごとの要約、AI の所感、主要なポスト、ソースを出し、前後の号へのリンクを置く
+- `/search?q=<語>`: 見出し、要約、所感に語を含むトピックを、号をまたいで探す
+- `/feed.xml`（Atom）、`/issues/<id>.md`、`/issues/<id>.json`、`/api/issues`、`/llms.txt`: 同じ中身をフィードリーダーと AI エージェント向けに出す
+
+号の `id` は、日本時間の送信時刻を `YYYY-MM-DD-HHMM` にしたものである。新しい号は `POST /api/issues` で受け取る。ヘッダは `Authorization: Bearer <token>`、本文は号1件の JSON にする。号の形は [web/src/issue.ts](web/src/issue.ts) の `IssueSchema` にある。新しい `id` なら 201、同じ `id` なら上書きして 200、形の誤りは 400、token が無いか違うときは 401 を返す。
+
+サイトは Cloudflare Workers で動く [Void](https://void.cloud) のアプリで、号を D1 に置く。手元では次のように動かす。
+
+```sh
+cd web
+bun install
+bunx void db migrate
+echo "NEWS_API_TOKEN=$(openssl rand -hex 32)" > .env
+bunx vite    # http://127.0.0.1:5317
+```
+
+自分の分を公開するときは、[web/void.config.ts](web/void.config.ts) の `DOMAIN` を自分の Cloudflare アカウントのゾーンにあるホスト名に書き換え、`web/void.lock.json` を消す。このファイルは作者の D1 を指しており、消してから初回のデプロイをすると新しい D1 ができる。そのうえで手元から1回デプロイし、token を入れる。
+
+```sh
+cd web
+bunx void deploy --platform cloudflare
+bunx void secret put NEWS_API_TOKEN
+```
+
+新しくできた `web/void.lock.json` をコミットすると、以後は `web/` を変えた `main` への push ごとに `.github/workflows/void-deploy.yml` がデプロイする。この workflow には、repo の secret の `CLOUDFLARE_API_TOKEN` が要る。
+
 ## テスト
 
 ```sh

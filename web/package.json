@@ -1,0 +1,21 @@
+{
+  "name": "x-tl-digest-news",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "postinstall": "void prepare",
+    "typecheck": "void prepare && tsc --noEmit",
+    "test": "bun test tests"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "void": "1.18.1"
+  }
+}
