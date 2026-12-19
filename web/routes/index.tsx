@@ -1,0 +1,12 @@
+import { defineHandler } from "void";
+import { isIssueId } from "../src/issue";
+import { htmlResponse } from "../src/respond";
+import { listIssues, PAGE_SIZE } from "../src/store";
+import { IndexPage } from "../src/ui";
+
+export const GET = defineHandler(async (c) => {
+  const raw = c.req.query("before");
+  const before = raw && isIssueId(raw) ? raw : undefined;
+  const page = await listIssues(before, PAGE_SIZE);
+  return htmlResponse(<IndexPage items={page.items} next={page.next} before={before} />);
+});

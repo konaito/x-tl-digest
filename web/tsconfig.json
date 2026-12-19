@@ -1,0 +1,16 @@
+{
+  "extends": "./.void/tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "void/jsx",
+    "lib": ["ES2022", "DOM", "WebWorker"],
+    "types": ["void/env", "bun"]
+  },
+  "include": ["routes", "src", "db", "tests", "env.ts", "vite.config.ts", "void.config.ts"]
+}
