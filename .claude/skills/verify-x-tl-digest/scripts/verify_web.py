@@ -10,6 +10,7 @@ web-prod:  https://news.konaito.com を読むだけ。POST は、本文 {} を /
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -55,6 +56,8 @@ NODE_MODULES_PRIVATE = {".vite", ".vite-temp", ".cache", ".mf"}
 VIEWPORTS = [(390, 844), (1280, 800)]
 JST = timezone(timedelta(hours=9))
 RECEIVER = Path(__file__).with_name("push_receiver.ts")
+INSTALLABILITY = Path(__file__).with_name("installability.ts")
+PUBLIC_DIR = Path(__file__).resolve().parents[4] / "web" / "public"
 PUSH_TTL_SECONDS = 6 * 60 * 60
 PUSH_HEADLINES = 3
 PUSH_BODY_MAX_BYTES = 4096
@@ -1144,6 +1147,12 @@ def check_pwa_page(rec: Recorder, label: str, tree: Node) -> None:
               len(sections) == 1 and len(toggles) == 1, shape)
     rec.check(f"{label}: サーバーが返す通知の欄は data-push-state=loading で、ボタンが disabled",
               shape["data-push-state"] == "loading" and shape["disabled"] is True, shape)
+    rows = sections[0].find("p", {"data-role": "install"}) if len(sections) == 1 else []
+    install = {"rows": len(rows), "data-install-state": rows[0].attrs.get("data-install-state") if rows else None,
+               "hidden": "hidden" in rows[0].attrs if rows else None,
+               "buttons": len(rows[0].find("button", {"data-role": "install-button"})) if rows else 0}
+    rec.check(f"{label}: 通知の欄に、data-install-state=loading で hidden の p[data-role=install] と入れるボタンが1つずつある",
+              install == {"rows": 1, "data-install-state": "loading", "hidden": True, "buttons": 1}, install)
 
 
 def check_pwa_assets(rec: Recorder) -> None:
@@ -1162,14 +1171,25 @@ def check_pwa_assets(rec: Recorder) -> None:
         if not isinstance(src, str) or not src.startswith("/"):
             rec.check(f"manifest の icon {src}: src が / から始まる", False, src)
             continue
-        expect(rec, f"manifest の icon {src}", rec.fetch(f"icon {src}", src), 200, "image/png")
+        resp = rec.fetch(f"icon {src}", src)
+        expect(rec, f"manifest の icon {src}", resp, 200, "image/png")
+        check_same_as_checkout(rec, src, resp)
     for path, types in FIXED_ICONS:
         resp = rec.fetch(f"icon {path}", path)
         rec.check(f"{path}: 状態コードが 200", resp.status == 200, {"status": resp.status, "error": resp.error})
         rec.check(f"{path}: content-type が {' か '.join(sorted(types))}", resp.ctype in types, resp.ctype)
+        check_same_as_checkout(rec, path, resp)
     worker = rec.fetch("service worker", "/sw.js")
     rec.check("/sw.js: 状態コードが 200", worker.status == 200, {"status": worker.status, "error": worker.error})
     rec.check("/sw.js: content-type が javascript", "javascript" in worker.ctype, worker.ctype)
+
+
+def check_same_as_checkout(rec: Recorder, path: str, resp: Resp) -> None:
+    local = PUBLIC_DIR / path.lstrip("/")
+    want = hashlib.sha256(local.read_bytes()).hexdigest() if local.is_file() else None
+    got = hashlib.sha256(resp.body).hexdigest() if resp.status == 200 else None
+    rec.check(f"{path}: 中身が、検証する checkout の web/public{path}（mark.svg から作った印）と同じバイト列",
+              want is not None and want == got, {"checkout": want, "served": got})
 
 
 SW_PROBE = ("(async () => { const sw = navigator.serviceWorker; const r = sw ? await sw.getRegistration('/') : undefined; "
@@ -1198,10 +1218,79 @@ def check_service_worker(rec: Recorder, summary: dict, session: str, seconds: fl
     rec.check(f"{label}: data-push-state が loading から取り決めの値に変わる", seen.get("pushState") in PUSH_STATES, seen)
 
 
+def check_installability(rec: Recorder, summary: dict, session: str) -> None:
+    label = "ブラウザ トップ（headless）"
+    lines = agent_browser(rec.evid, session, "get", "cdp-url").stdout.strip().splitlines()
+    cdp = lines[-1] if lines else ""
+    proc = subprocess.run(["bun", str(INSTALLABILITY), cdp, rec.base + "/"], capture_output=True, text=True, timeout=60)
+    try:
+        seen = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        seen = {"exit": proc.returncode, "stdout": proc.stdout[-500:], "stderr": proc.stderr[-500:]}
+    summary["installability"] = seen
+    rec.check(f"{label}: CDP の Page.getAppManifest が {rec.base}/manifest.webmanifest を読んでいる",
+              seen.get("manifestUrl") == rec.base + "/manifest.webmanifest" and seen.get("manifestErrors") == [],
+              {k: seen.get(k) for k in ("manifestUrl", "manifestErrors", "manifestError", "browser")})
+    rec.check(f"{label}: CDP の Page.getInstallabilityErrors が空の配列（Chromium がアプリとして入れられると判定する）",
+              seen.get("installabilityErrors") == [], {k: seen.get(k) for k in ("installabilityErrors", "installabilityError")})
+
+
+INSTALL_PROBE = (
+    "JSON.stringify((() => { const r = document.querySelector('[data-role=install]'); "
+    "const s = document.querySelector('section[data-role=push]'); if (!r || !s) return {found: false}; "
+    "const b = r.getBoundingClientRect(); const p = s.getBoundingClientRect(); "
+    "return {found: true, state: r.dataset.installState, hidden: r.hidden, shown: r.offsetParent !== null && b.width > 0, "
+    "inside: b.left >= p.left - 1 && b.right <= p.right + 1 && b.top >= p.top - 1 && b.bottom <= p.bottom + 1, "
+    "overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, "
+    "prompted: window.__xtlPrompted ?? null, width: window.innerWidth}; })())")
+FAKE_OFFER = ("(() => { window.__xtlPrompted = 0; const e = new Event('beforeinstallprompt'); "
+              "e.prompt = () => { window.__xtlPrompted += 1; return Promise.resolve({outcome: 'dismissed'}); }; "
+              "window.dispatchEvent(e); return 'dispatched'; })()")
+
+
+def check_install_button(rec: Recorder, summary: dict, session: str) -> None:
+    label = "ブラウザ トップ（headless）の入れるボタン"
+    before: dict = {}
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        before = eval_json(rec.evid, session, INSTALL_PROBE)
+        if before.get("state") not in (None, "loading"):
+            break
+        time.sleep(0.5)
+    rec.check(f"{label}: install.js が動き、beforeinstallprompt を受けるまで隠れている（waiting は隠れ、"
+              "Chromium が本物の event を送った後の offered だけが出ている）",
+              (before.get("state"), before.get("hidden"), before.get("shown")) in (("waiting", True, False), ("offered", False, True)),
+              before)
+    agent_browser(rec.evid, session, "eval", FAKE_OFFER)
+    shots = rec.evid / "screenshots"
+    shots.mkdir(exist_ok=True)
+    offered: dict = {}
+    for width, height in VIEWPORTS:
+        agent_browser(rec.evid, session, "set", "viewport", str(width), str(height))
+        agent_browser(rec.evid, session, "scrollintoview", "section[data-role=push]")
+        agent_browser(rec.evid, session, "wait", str(SETTLE_MS))
+        shot = shots / f"install-{width}.png"
+        agent_browser(rec.evid, session, "screenshot", str(shot))
+        seen = offered[width] = eval_json(rec.evid, session, INSTALL_PROBE)
+        rec.check(f"{label} 幅{width}: beforeinstallprompt の後に出て（offered）、通知の欄の中に収まり、横にはみ出さない",
+                  seen.get("state") == "offered" and seen.get("shown") is True and seen.get("inside") is True
+                  and seen.get("overflow") == 0 and seen.get("width") == width, seen)
+        rec.check(f"{label} 幅{width}: ボタンの出た通知の欄のスクショが残った", shot.exists() and shot.stat().st_size > 0, str(shot))
+    agent_browser(rec.evid, session, "click", "button[data-role=install-button]")
+    after = eval_json(rec.evid, session, INSTALL_PROBE)
+    summary["install_button"] = {"before": before, "real_offer_before_fake": before.get("state") == "offered",
+                                 "offered": offered, "after_click": after}
+    rec.check(f"{label}: 押すと受け取った event の prompt() を1回呼び、隠れる（prompted）",
+              after.get("prompted") == 1 and after.get("state") == "prompted" and after.get("hidden") is True
+              and after.get("shown") is False, after)
+
+
 def check_pwa(rec: Recorder, summary: dict, session: str) -> None:
     check_pwa_page(rec, "トップ / の PWA", parse_html(rec.fetch("front pwa", "/").body))
     check_pwa_assets(rec)
     check_service_worker(rec, summary, session)
+    check_installability(rec, summary, session)
+    check_install_button(rec, summary, session)
 
 
 def b64url(raw: bytes) -> str:

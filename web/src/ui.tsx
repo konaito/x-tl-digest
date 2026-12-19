@@ -28,6 +28,7 @@ const ICONS = {
   morning: "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5",
   evening: "M20 15A9 9 0 0 1 9 4a8.7 8.7 0 1 0 11 11ZM17 3v5m-2.5-2.5h5",
   bell: "M6 16V11a6 6 0 1 1 12 0v5l2 2H4zm4 4h4",
+  install: "M12 4v11m-5-5 5 5 5-5M5 20h14",
 };
 
 function Icon({ name }: { name: keyof typeof ICONS }) {
@@ -437,7 +438,13 @@ function PushBlock() {
       <button class="push-toggle" type="button" data-role="push-toggle" disabled>
         通知を受け取る
       </button>
+      <p class="install-row" data-role="install" data-install-state="loading" hidden>
+        <button class="install-button" type="button" data-role="install-button">
+          <Icon name="install" />アプリとして入れる
+        </button>
+      </p>
       <script type="module" src="/push.js"></script>
+      <script type="module" src="/install.js"></script>
     </section>
   );
 }

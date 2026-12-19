@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { IssuePage } from "../src/ui";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { FrontPage, IssuePage } from "../src/ui";
 import { sampleIssue } from "./sample";
 
 const morning = sampleIssue();
@@ -15,5 +17,16 @@ describe("号の目次と日付", () => {
       expect(html).toContain("&lt;JSON.parse&gt;");
       expect(html).not.toContain("<JSON.parse>");
     }
+  });
+});
+
+describe("アプリとして入れるボタン", () => {
+  test("トップの通知の欄に、初めは隠れた入れるボタンと install.js がある", async () => {
+    const html = await FrontPage({ today: [], keywords: [], topics: [] }).toString();
+    const push = html.slice(html.indexOf('data-role="push"'), html.indexOf("</section>", html.indexOf('data-role="push"')));
+    expect(push).toMatch(/<p class="install-row" data-role="install" data-install-state="loading" hidden(="")?>/);
+    expect(push).toContain('<button class="install-button" type="button" data-role="install-button">');
+    expect(push).toContain('<script type="module" src="/install.js"></script>');
+    expect(existsSync(join(import.meta.dir, "..", "public", "install.js"))).toBe(true);
   });
 });
