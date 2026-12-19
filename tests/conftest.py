@@ -103,6 +103,10 @@ def env(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("テストから外への通信や外部コマンドが呼ばれた")
 
+    # main() が config.toml から書き換えるので、テストの終わりに元の値へ戻す。
+    for name in ("LANGUAGE", "TZ", "KEYCHAIN_ACCOUNT", "KEYCHAIN_SERVICES"):
+        monkeypatch.setattr(digest, name, getattr(digest, name))
+    monkeypatch.setattr(digest, "has_keychain", lambda: True)
     monkeypatch.setattr(digest, "ROOT", tmp_path)
     monkeypatch.setattr(digest, "DB_PATH", tmp_path / "data" / "digest.sqlite")
     monkeypatch.setattr(digest, "PENDING_DIR", tmp_path / "data" / "pending_mail")

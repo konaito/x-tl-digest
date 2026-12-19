@@ -1,6 +1,6 @@
 """XのおすすめTLから技術トレンドを拾い、Clef で絞り、claude -p で要約して Discord とメールで送る。
 
-launchd から2種類の回を起動する想定。設定は config.toml（config.example.toml を写して作る）。
+launchd（Linux では cron）から2種類の回を起動する想定。設定は config.toml（config.example.toml を写して作る）。
 
 - 取得だけの回（--collect）: 2時間おき。TL を取得して Clef で判定し、DB にためる。要約も送信もしない。
 - 送信の回（フラグなし）: 10:00 と 20:00。自分でも取得と判定を行い、前回の送信の回より後にたまった分を要約して送る。
@@ -21,9 +21,11 @@ import traceback
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
+from enum import StrEnum
 from pathlib import Path
 from typing import TextIO
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from twikit import Client
 
@@ -32,9 +34,101 @@ DB_PATH = ROOT / "data" / "digest.sqlite"
 JST = timezone(timedelta(hours=9))
 COOKIE_SERVICE = "x-tl-digest.x-cookies"
 WEBHOOK_SERVICE = "x-tl-digest.discord-webhook"
-# メール送信 API（Google Apps Script の Web アプリ）の URL と token。リポジトリは公開なので値は Keychain にだけ置く。
+# メール送信 API（Google Apps Script の Web アプリ）の URL と token。リポジトリは公開なので値は Keychain か環境変数にだけ置く。
 MAIL_URL_SERVICE = "claudecode-mail-proxy.url"
 MAIL_TOKEN_SERVICE = "claudecode-mail-proxy.token"
+
+DEFAULT_KEYCHAIN_SERVICES = {
+    "x_cookies": COOKIE_SERVICE,
+    "discord_webhook": WEBHOOK_SERVICE,
+    "mail_url": MAIL_URL_SERVICE,
+    "mail_token": MAIL_TOKEN_SERVICE,
+}
+SECRET_ENV = {
+    "x_cookies": "X_TL_DIGEST_X_COOKIES",
+    "discord_webhook": "X_TL_DIGEST_DISCORD_WEBHOOK",
+    "mail_url": "X_TL_DIGEST_MAIL_URL",
+    "mail_token": "X_TL_DIGEST_MAIL_TOKEN",
+}
+
+LANGUAGE = "ja"
+# 表示に使う時刻帯。DB に入れる時刻は now_iso() の UTC のままにする。select_passed が文字列のまま比べているため。
+TZ: tzinfo = JST
+KEYCHAIN_SERVICES = dict(DEFAULT_KEYCHAIN_SERVICES)
+
+
+class Stage(StrEnum):
+    """runs.error に残す段の名前。DB には言語の設定にかかわらずこの値で残し、Discord に出すときだけ訳す。"""
+
+    FETCH = "TL取得"
+    CLASSIFY = "Clef判定"
+    FETCH_AND_CLASSIFY = "TL取得とClef判定"
+    SELECT = "候補の選択"
+    SUMMARIZE = "claude -p 要約"
+    DISCORD = "Discord送信"
+    MAIL = "メール送信"
+
+
+TEXT = {
+    "ja": {
+        "title": "XおすすめTLの技術トレンド",
+        "header": "**{title}** {time}\n{stats}",
+        "stats": "取得 {runs}回・{fetched}件（新規 {inserted}件）→ {passed}→ {trends}トピック",
+        "passed": "判定通過 {passed}件 ",
+        "passed_top": "判定通過 {passed}件（上位 {candidates}件を要約）",
+        "header_warning": "[警告] 今回の{stage}に失敗したので、たまっていた分だけで作った: {reason}",
+        "take": "AIの所感",
+        "key_posts": "主要ツイート",
+        "notebooklm_sources": "NotebookLM用ソース",
+        "sources": "ソース",
+        "subject": "{title} {time}（{trends}トピック）",
+        "mail_date": "{time} ・ {stats}",
+        "mail_footer": "x-tl-digest が自動で送っています。",
+        "stage_failed": "{stage}で失敗した: {reason}",
+        "lock_timeout": "別の実行が {sec} 秒待っても終わらないので、この回は何もせずに終えた",
+        "collect_streak": "取得だけの回が{streak}回続けて失敗した。次に成功するまで、この警告は出さない。{errors}",
+        "mail_failed": "メール送信失敗: {reason}。pending に保存（{name}）",
+    },
+    "en": {
+        "title": "Tech trends on your X timeline",
+        "header": "**{title}** {time}\n{stats}",
+        "stats": "Fetches: {runs}, posts: {fetched} ({inserted} new) → {passed}→ topics: {trends}",
+        "passed": "passed: {passed} ",
+        "passed_top": "passed: {passed} (top {candidates} summarized) ",
+        "header_warning": "[Warning] {stage} failed this time, so this digest uses only the posts collected earlier: {reason}",
+        "take": "AI's take",
+        "key_posts": "Key posts",
+        "notebooklm_sources": "Sources for NotebookLM",
+        "sources": "Sources",
+        "subject": "{title} {time} (topics: {trends})",
+        "mail_date": "{time} · {stats}",
+        "mail_footer": "Sent automatically by x-tl-digest.",
+        "stage_failed": "{stage} failed: {reason}",
+        "lock_timeout": "Another run did not finish within {sec} seconds, so this run did nothing",
+        "collect_streak": "Collect runs failed {streak} times in a row. This warning will not repeat until one succeeds. {errors}",
+        "mail_failed": "Sending the email failed: {reason}. Saved to pending ({name})",
+    },
+}
+
+STAGE_LABELS = {
+    "en": {
+        Stage.FETCH: "Fetching the timeline",
+        Stage.CLASSIFY: "Clef classification",
+        Stage.FETCH_AND_CLASSIFY: "Fetching and classifying",
+        Stage.SELECT: "Selecting candidates",
+        Stage.SUMMARIZE: "The claude -p summary",
+        Stage.DISCORD: "Posting to Discord",
+        Stage.MAIL: "Sending the email",
+    },
+}
+
+
+def tr(key: str, **kwargs) -> str:
+    return TEXT[LANGUAGE][key].format(**kwargs)
+
+
+def stage_label(stage: str) -> str:
+    return STAGE_LABELS.get(LANGUAGE, {}).get(stage, stage)
 
 # 同時実行を防ぐロックのファイル。launchd の2本のジョブや手動の実行が重なっても、動くのは1本だけにする。
 LOCK_PATH = ROOT / "data" / "digest.lock"
@@ -123,9 +217,32 @@ SUMMARY_PROMPT = """XのおすすめTLに流れてきた投稿から、読み手
 {posts}
 """
 
+SUMMARY_PROMPT_EN = """From the posts that appeared in the X "For you" timeline, organize the tech trends the reader should understand.
+
+Reader: {profile}
+
+The JSON below holds the posts from this timeline that a classifier judged worth knowing as a tech trend.
+
+What to do:
+1. Group posts on the same topic, and list up to {max_trends} trends the reader should understand, most important first.
+2. Drop posts that are only ads, only impressions, or one-off trivia that is not a trend. If nothing qualifies, return an empty trends array.
+3. For each trend, write the following.
+   - title: a headline of at most 60 characters
+   - summary: what happened and what is new, in 2 to 4 sentences. Use only facts stated in the posts. Do not add numbers or proper nouns that are not in the posts.
+   - take: your own take as the AI writing this digest, in the first person, 1 to 3 sentences. As someone who helps the reader with development every day, say frankly whether this topic changes how well you can help the reader. Say whether you already knew it or are learning it now, and what you will concretely do differently when helping with the reader's work, or that nothing changes. If nothing changes, you may write "No change for me." Do not explain why the reader should know this, and do not give the reader advice.
+   - tweet_ids: the ids of up to 3 main supporting tweets, most important first. Use only ids from the input.
+   - source_urls: external URLs that can be loaded into NotebookLM for a deeper look. Use only URLs from the input's urls, excluding x.com and twitter.com URLs. If there are none, use an empty array.
+4. Write in English.
+
+Posts:
+{posts}
+"""
+
+SUMMARY_PROMPTS = {"ja": SUMMARY_PROMPT, "en": SUMMARY_PROMPT_EN}
+
 
 def log(msg: str) -> None:
-    print(f"{datetime.now(JST):%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+    print(f"{datetime.now(TZ):%Y-%m-%d %H:%M:%S} {msg}", flush=True)
 
 
 def now_iso() -> str:
@@ -160,11 +277,59 @@ def keychain_set(service: str, value: str) -> None:
     )
 
 
+def has_keychain() -> bool:
+    return sys.platform == "darwin"
+
+
+def read_secret(name: str) -> str:
+    """macOS では Keychain から、それ以外では環境変数から読む。
+
+    macOS で keyring などに置き換えないのは、launchd から読むときの Keychain の許可が変わるため。
+    """
+    if has_keychain():
+        return keychain_get(KEYCHAIN_SERVICES[name])
+    value = os.environ.get(SECRET_ENV[name], "")
+    if not value:
+        raise RuntimeError(f"環境変数 {SECRET_ENV[name]} が無い（Keychain が無い環境では秘密を環境変数から読む）")
+    return value
+
+
+def save_cookies(cookies: dict, updated: dict) -> None:
+    """X が ct0 を更新していたら Keychain に書き戻す。Keychain が無い環境では書き戻さず、ログに残す。"""
+    if not (updated.get("auth_token") and updated.get("ct0")) or updated["ct0"] == cookies["ct0"]:
+        return
+    if not has_keychain():
+        log(f"ct0 が更新されたが、Keychain が無いので保存しない。cookie が切れたら {SECRET_ENV['x_cookies']} を入れ直す")
+        return
+    keychain_set(KEYCHAIN_SERVICES["x_cookies"], json.dumps({"auth_token": updated["auth_token"], "ct0": updated["ct0"]}))
+    log("ct0 が更新されたので Keychain に保存した")
+
+
 def load_config() -> dict:
     path = ROOT / "config.toml"
     if not path.exists():
         sys.exit("config.toml がない。config.example.toml を config.toml に写して書き換える。")
     return tomllib.loads(path.read_text())
+
+
+def apply_settings(cfg: dict) -> None:
+    """config.toml の言語、時刻帯、Keychain の名前を反映する。キーが無ければ日本語、+09:00、今の Keychain の名前になる。"""
+    global LANGUAGE, TZ, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICES
+    language = cfg.get("language", "ja")
+    if language not in TEXT:
+        sys.exit(f"config.toml の language は {' か '.join(TEXT)} にする: {language!r}")
+    tz_name = cfg.get("timezone")
+    try:
+        tz = ZoneInfo(tz_name) if tz_name else JST
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        sys.exit(f"config.toml の timezone が見つからない: {tz_name!r}（Linux では tzdata パッケージが要る）")
+    services = cfg.get("keychain", {})
+    unknown = set(services) - set(DEFAULT_KEYCHAIN_SERVICES)
+    if unknown:
+        sys.exit(f"config.toml の [keychain] に知らないキーがある: {', '.join(sorted(unknown))}")
+    LANGUAGE, TZ = language, tz
+    KEYCHAIN_ACCOUNT = cfg.get("keychain_account") or os.environ.get("USER", "")
+    KEYCHAIN_SERVICES = DEFAULT_KEYCHAIN_SERVICES | services
 
 
 def open_db() -> sqlite3.Connection:
@@ -229,7 +394,7 @@ def to_row(tweet, fetched_at: str) -> dict:
 
 
 async def fetch_timeline(fetch_cfg: dict, pages: int) -> list[dict]:
-    cookies = json.loads(keychain_get(COOKIE_SERVICE))
+    cookies = json.loads(read_secret("x_cookies"))
     client = Client("ja-JP", impersonate=fetch_cfg["impersonate"] or None)
     client.set_cookies(cookies)
 
@@ -242,11 +407,7 @@ async def fetch_timeline(fetch_cfg: dict, pages: int) -> list[dict]:
         page = await page.next()
         tweets.extend(page)
 
-    # ct0 はXが更新することがあるので、変わっていたら Keychain に書き戻す。
-    updated = client.get_cookies()
-    if updated.get("auth_token") and updated.get("ct0") and updated["ct0"] != cookies["ct0"]:
-        keychain_set(COOKIE_SERVICE, json.dumps({"auth_token": updated["auth_token"], "ct0": updated["ct0"]}))
-        log("ct0 が更新されたので Keychain に保存した")
+    save_cookies(cookies, client.get_cookies())
 
     fetched_at = now_iso()
     rows = []
@@ -396,7 +557,7 @@ def collect_failure_streak(db: sqlite3.Connection) -> int:
 # --- claude -p で要約 ---
 
 
-def summarize(candidates: list[sqlite3.Row], summary_cfg: dict) -> list[dict]:
+def build_prompt(candidates: list[sqlite3.Row], summary_cfg: dict) -> str:
     posts = [
         {
             "id": r["id"],
@@ -409,11 +570,15 @@ def summarize(candidates: list[sqlite3.Row], summary_cfg: dict) -> list[dict]:
         }
         for r in candidates
     ]
-    prompt = SUMMARY_PROMPT.format(
+    return SUMMARY_PROMPTS[LANGUAGE].format(
         profile=summary_cfg["profile"],
         max_trends=summary_cfg["max_trends"],
         posts=json.dumps(posts, ensure_ascii=False, indent=1),
     )
+
+
+def summarize(candidates: list[sqlite3.Row], summary_cfg: dict) -> list[dict]:
+    prompt = build_prompt(candidates, summary_cfg)
     # --setting-sources project でユーザー設定の hook（日記・通知など）を読み込ませない。
     cmd = [
         "claude", "-p",
@@ -472,11 +637,11 @@ def build_messages(header: str, trends: list[dict], rows: dict[str, sqlite3.Row]
         for tid in t["tweet_ids"]:
             r = rows[tid]
             tweet_lines.append(f"[@{r['author']}](https://x.com/{r['author']}/status/{tid}) {one_line(r['text'], 70)}")
-        fields = [{"name": "主要ツイート", "value": clip_lines(tweet_lines, 1024)}]
+        fields = [{"name": TEXT[LANGUAGE]["key_posts"], "value": clip_lines(tweet_lines, 1024)}]
         if t["source_urls"]:
-            fields.append({"name": "NotebookLM用ソース", "value": clip_lines(t["source_urls"], 1024)})
+            fields.append({"name": TEXT[LANGUAGE]["notebooklm_sources"], "value": clip_lines(t["source_urls"], 1024)})
         first = rows[t["tweet_ids"][0]]
-        description = f"{t['summary']}\n\n**AIの所感**\n{t['take']}"
+        description = f"{t['summary']}\n\n**{TEXT[LANGUAGE]['take']}**\n{t['take']}"
         embeds.append({
             "title": one_line(f"{i}. {t['title']}", 256),
             "url": f"https://x.com/{first['author']}/status/{first['id']}",
@@ -544,20 +709,21 @@ def post_messages(webhook: str, payloads: list[dict]) -> list[str]:
 
 def build_email(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: str) -> tuple[str, str, str]:
     """件名・プレーンテキスト・HTML を返す。メールクライアントで崩れないよう、HTML はインラインCSSだけで書く。"""
-    now = datetime.now(JST)
-    subject = f"XおすすめTLの技術トレンド {now:%m/%d %H:%M}（{len(trends)}トピック）"
+    now = datetime.now(TZ)
+    text = TEXT[LANGUAGE]
+    subject = tr("subject", title=text["title"], time=f"{now:%m/%d %H:%M}", trends=len(trends))
     esc = html.escape
     text_parts = [f"{subject}\n{stats_line}\n"]
     blocks = []
-    for i, t in enumerate(trends, 1):
-        first = rows[t["tweet_ids"][0]]
+    for i, trend in enumerate(trends, 1):
+        first = rows[trend["tweet_ids"][0]]
         first_url = f"https://x.com/{first['author']}/status/{first['id']}"
-        tweets = [(rows[tid], f"https://x.com/{rows[tid]['author']}/status/{tid}") for tid in t["tweet_ids"]]
+        tweets = [(rows[tid], f"https://x.com/{rows[tid]['author']}/status/{tid}") for tid in trend["tweet_ids"]]
 
         text_parts.append(
-            f"{'=' * 40}\n{i}. {t['title']}\n{first_url}\n\n{t['summary']}\n\n[AIの所感]\n{t['take']}\n\n[主要ツイート]\n"
+            f"{'=' * 40}\n{i}. {trend['title']}\n{first_url}\n\n{trend['summary']}\n\n[{text['take']}]\n{trend['take']}\n\n[{text['key_posts']}]\n"
             + "\n".join(f"@{r['author']} {one_line(r['text'], 80)}\n  {u}" for r, u in tweets)
-            + ("\n\n[ソース]\n" + "\n".join(t["source_urls"]) if t["source_urls"] else "")
+            + (f"\n\n[{text['sources']}]\n" + "\n".join(trend["source_urls"]) if trend["source_urls"] else "")
             + "\n"
         )
 
@@ -567,24 +733,24 @@ def build_email(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: st
             for r, u in tweets
         )
         source_html = ""
-        if t["source_urls"]:
+        if trend["source_urls"]:
             source_items = "".join(
                 f'<li style="margin:0 0 4px;word-break:break-all"><a href="{esc(u)}" style="color:#1d4ed8">{esc(u)}</a></li>'
-                for u in t["source_urls"]
+                for u in trend["source_urls"]
             )
             source_html = (
-                '<p style="margin:14px 0 4px;font-size:12px;color:#64748b;font-weight:bold">ソース</p>'
+                f'<p style="margin:14px 0 4px;font-size:12px;color:#64748b;font-weight:bold">{esc(text["sources"])}</p>'
                 f'<ul style="margin:0;padding-left:18px;font-size:13px">{source_items}</ul>'
             )
         blocks.append(
             '<div style="padding:20px 0;border-top:1px solid #e2e8f0">'
             f'<h2 style="margin:0 0 10px;font-size:18px;line-height:1.4">'
-            f'<a href="{esc(first_url)}" style="color:#0f172a;text-decoration:none">{i}. {esc(t["title"])}</a></h2>'
-            f'<p style="margin:0 0 12px;font-size:15px;line-height:1.75;color:#1e293b">{esc(t["summary"])}</p>'
+            f'<a href="{esc(first_url)}" style="color:#0f172a;text-decoration:none">{i}. {esc(trend["title"])}</a></h2>'
+            f'<p style="margin:0 0 12px;font-size:15px;line-height:1.75;color:#1e293b">{esc(trend["summary"])}</p>'
             '<div style="margin:0 0 12px;padding:10px 14px;background:#f8fafc;border-left:3px solid #94a3b8">'
-            '<p style="margin:0 0 4px;font-size:12px;color:#64748b;font-weight:bold">AIの所感</p>'
-            f'<p style="margin:0;font-size:14px;line-height:1.7;color:#334155">{esc(t["take"])}</p></div>'
-            '<p style="margin:0 0 4px;font-size:12px;color:#64748b;font-weight:bold">主要ツイート</p>'
+            f'<p style="margin:0 0 4px;font-size:12px;color:#64748b;font-weight:bold">{esc(text["take"])}</p>'
+            f'<p style="margin:0;font-size:14px;line-height:1.7;color:#334155">{esc(trend["take"])}</p></div>'
+            f'<p style="margin:0 0 4px;font-size:12px;color:#64748b;font-weight:bold">{esc(text["key_posts"])}</p>'
             f'<ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6">{tweet_items}</ul>'
             f"{source_html}</div>"
         )
@@ -594,11 +760,11 @@ def build_email(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: st
         '<body style="margin:0;padding:0;background:#ffffff">'
         '<div style="max-width:640px;margin:0 auto;padding:24px 16px;'
         'font-family:-apple-system,BlinkMacSystemFont,\'Hiragino Sans\',\'Noto Sans JP\',sans-serif">'
-        f'<h1 style="margin:0 0 4px;font-size:20px;color:#0f172a">XおすすめTLの技術トレンド</h1>'
-        f'<p style="margin:0 0 8px;font-size:13px;color:#64748b">{now:%Y/%m/%d %H:%M} ・ {esc(stats_line)}</p>'
+        f'<h1 style="margin:0 0 4px;font-size:20px;color:#0f172a">{esc(text["title"])}</h1>'
+        f'<p style="margin:0 0 8px;font-size:13px;color:#64748b">{tr("mail_date", time=f"{now:%Y/%m/%d %H:%M}", stats=esc(stats_line))}</p>'
         + "".join(blocks)
         + '<p style="margin:16px 0 0;padding-top:12px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8">'
-        "x-tl-digest が自動で送っています。</p>"
+        f"{esc(text['mail_footer'])}</p>"
         "</div></body></html>"
     )
     return subject, "\n".join(text_parts), body_html
@@ -606,12 +772,12 @@ def build_email(trends: list[dict], rows: dict[str, sqlite3.Row], stats_line: st
 
 def _send_email_once(mail_cfg: dict, subject: str, body_text: str, body_html: str) -> str:
     """メール送信 API に POST する。成功は {"ok": true, ...}。JSON でない応答や ok が真でない応答は失敗にする。"""
-    payload = {"token": keychain_get(MAIL_TOKEN_SERVICE), "to": ",".join(mail_cfg["to"]),
+    payload = {"token": read_secret("mail_token"), "to": ",".join(mail_cfg["to"]),
                "subject": subject, "html": body_html, "text": body_text}
     if mail_cfg.get("name"):
         payload["name"] = mail_cfg["name"]
     req = urllib.request.Request(
-        keychain_get(MAIL_URL_SERVICE), data=json.dumps(payload).encode(),
+        read_secret("mail_url"), data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"}, method="POST",
     )
     # GAS は 302 を挟んで最後に 200 を返す。urllib は 302 を追い、2回目は GET になる（GAS の結果の取得はそれでよい）。
@@ -642,6 +808,7 @@ PENDING_DIR = ROOT / "data" / "pending_mail"
 def save_pending_email(mail_cfg: dict, email: tuple[str, str, str]) -> Path:
     """送れなかったメールを保存する。次回実行時に resend_pending_emails が再送する。"""
     PENDING_DIR.mkdir(parents=True, exist_ok=True)
+    # 名前は resend_pending_emails が古い順に並べる鍵なので、timezone の設定で変えない。
     path = PENDING_DIR / f"{datetime.now(JST):%Y%m%d-%H%M%S}.json"
     path.write_text(json.dumps(
         {"subject": email[0], "body_text": email[1], "body_html": email[2], "mail_cfg": mail_cfg},
@@ -668,7 +835,7 @@ def resend_pending_emails(mail_cfg: dict) -> None:
 
 def fetch_and_classify(
     db: sqlite3.Connection, cfg: dict, args: argparse.Namespace, stats: dict
-) -> list[tuple[str, str]]:
+) -> list[tuple[Stage, str]]:
     """TL を取得して Clef で判定する。失敗した段を（段の名前, 理由）の一覧で返す。
 
     取得に失敗しても判定は行う。前の回に判定できなかった投稿が残っていることがあるため。
@@ -683,24 +850,24 @@ def fetch_and_classify(
             log(f"TL取得: {stats['fetched']}件（新規 {stats['inserted']}件）")
         except Exception as e:
             traceback.print_exc()
-            errors.append(("TL取得", str(e) or type(e).__name__))
+            errors.append((Stage.FETCH, str(e) or type(e).__name__))
     try:
         stats["classified"], _ = classify(db, cfg["clef"])
         log(f"Clef判定: {stats['classified']}件")
     except Exception as e:
         traceback.print_exc()
-        errors.append(("Clef判定", str(e) or type(e).__name__))
+        errors.append((Stage.CLASSIFY, str(e) or type(e).__name__))
     return errors
 
 
-def format_errors(errors: list[tuple[str, str]]) -> str:
+def format_errors(errors: list[tuple[Stage, str]]) -> str:
     """runs.error に残す形。"""
     return "; ".join(f"{stage}: {reason}" for stage, reason in errors)
 
 
-def describe_errors(errors: list[tuple[str, str]]) -> str:
+def describe_errors(errors: list[tuple[Stage, str]]) -> str:
     """Discord の1行の警告に書く形。"""
-    return " / ".join(f"{stage}で失敗した: {one_line(reason, 200)}" for stage, reason in errors)
+    return " / ".join(tr("stage_failed", stage=stage_label(stage), reason=one_line(reason, 200)) for stage, reason in errors)
 
 
 def main() -> None:
@@ -716,16 +883,15 @@ def main() -> None:
     if args.collect and (args.dry_run or args.no_summary or args.email_preview):
         parser.error("--collect は --dry-run、--no-summary、--email-preview と一緒に使えない")
 
-    global KEYCHAIN_ACCOUNT
     cfg = load_config()
-    KEYCHAIN_ACCOUNT = cfg.get("keychain_account") or KEYCHAIN_ACCOUNT
+    apply_settings(cfg)
 
     def warn(text: str) -> None:
         """Discord に1行の警告を送る。--dry-run では送らない。警告を送れなくても処理は止めない。"""
         if args.dry_run:
             return
         try:
-            post_discord(keychain_get(WEBHOOK_SERVICE), {
+            post_discord(read_secret("discord_webhook"), {
                 "content": f"[x-tl-digest] {text}",
                 "allowed_mentions": {"parse": []},
             })
@@ -739,7 +905,7 @@ def main() -> None:
             log("別の実行が進行中なので、取得だけの回は何もせずに終わる")
             return
         log(f"別の実行が {SEND_LOCK_WAIT_SEC} 秒待っても終わらないので、この回は何もせずに終わる")
-        warn(f"別の実行が {SEND_LOCK_WAIT_SEC} 秒待っても終わらないので、この回は何もせずに終えた")
+        warn(tr("lock_timeout", sec=SEND_LOCK_WAIT_SEC))
         sys.exit(1)
     with lock:
         kind = "取得だけの回" if args.collect else "判定までの回" if args.no_summary else "送信の回"
@@ -768,7 +934,7 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         )
         db.commit()
 
-    def fail(errors: list[tuple[str, str]]) -> None:
+    def fail(errors: list[tuple[Stage, str]]) -> None:
         """この回を失敗として記録し、終了コード 1 で終わる。
 
         送信の回は毎回 Discord に警告を出す。取得だけの回は、失敗が COLLECT_FAIL_WARN_AT 回続いた回にだけ出す。
@@ -778,18 +944,18 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
             streak = collect_failure_streak(db)
             log(f"取得だけの回が失敗した（{streak}回連続）: {one_line(format_errors(errors), 300)}")
             if streak == COLLECT_FAIL_WARN_AT:
-                warn(f"取得だけの回が{streak}回続けて失敗した。次に成功するまで、この警告は出さない。{describe_errors(errors)}")
+                warn(tr("collect_streak", streak=streak, errors=describe_errors(errors)))
         else:
             finish("failed", error=format_errors(errors))
             warn(describe_errors(errors))
         sys.exit(1)
 
-    errors: list[tuple[str, str]] = []
-    stage = "TL取得とClef判定"
+    errors: list[tuple[Stage, str]] = []
+    stage = Stage.FETCH_AND_CLASSIFY
     try:
         errors += fetch_and_classify(db, cfg, args, stats)
 
-        stage = "候補の選択"
+        stage = Stage.SELECT
         passed = select_passed(db, cfg["clef"], cfg["summary"])
         stats["passed"] = len(passed)
         log(f"判定通過: {stats['passed']}件（まだ送っていない分の合計）")
@@ -815,7 +981,7 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
             finish("dry_run" if args.dry_run else "skipped")
             return
 
-        stage = "claude -p 要約"
+        stage = Stage.SUMMARIZE
         trends = summarize(candidates, cfg["summary"])
         stats["trends"] = len(trends)
         log(f"トレンド: {stats['trends']}件")
@@ -831,16 +997,16 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
                 warn(describe_errors(errors))
             return
 
-        stage = "Discord送信"
+        stage = Stage.DISCORD
         runs, fetched, inserted = collection_totals(db, run_id, stats)
-        passed_text = f"判定通過 {len(passed)}件 "
+        passed_text = tr("passed", passed=len(passed))
         if len(passed) > len(candidates):
-            passed_text = f"判定通過 {len(passed)}件（上位 {len(candidates)}件を要約）"
-        stats_line = f"取得 {runs}回・{fetched}件（新規 {inserted}件）→ {passed_text}→ {stats['trends']}トピック"
-        header = f"**XおすすめTLの技術トレンド** {datetime.now(JST):%m/%d %H:%M}\n{stats_line}"
+            passed_text = tr("passed_top", passed=len(passed), candidates=len(candidates))
+        stats_line = tr("stats", runs=runs, fetched=fetched, inserted=inserted, passed=passed_text, trends=stats["trends"])
+        header = tr("header", title=TEXT[LANGUAGE]["title"], time=f"{datetime.now(TZ):%m/%d %H:%M}", stats=stats_line)
         # 取得や判定の失敗は Discord のヘッダにだけ書く。メールには入れない。
         for failed_stage, reason in errors:
-            header += f"\n[警告] 今回の{failed_stage}に失敗したので、たまっていた分だけで作った: {one_line(reason, 200)}"
+            header += "\n" + tr("header_warning", stage=stage_label(failed_stage), reason=one_line(reason, 200))
         row_map = {r["id"]: r for r in candidates}
         messages = build_messages(header, trends, row_map)
         mail_cfg = cfg.get("mail", {})
@@ -852,7 +1018,7 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
                 log(f"メールの件名: {email[0]} / HTML: {args.email_preview}")
             finish("dry_run", error=format_errors(errors) or None)
             return
-        webhook = keychain_get(WEBHOOK_SERVICE)
+        webhook = read_secret("discord_webhook")
         message_ids = post_messages(webhook, messages)
         consume(db, run_id, passed)
         finish("posted", error=format_errors(errors) or None, message_ids=message_ids)
@@ -860,7 +1026,7 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
 
         if email:
             # Discord は送れているので、メールの失敗は警告に留めて run を posted のままにする。
-            stage = "メール送信"
+            stage = Stage.MAIL
             try:
                 result = send_email(mail_cfg, *email)
                 log(f"メール送信: {','.join(mail_cfg['to'])} {result}")
@@ -869,7 +1035,7 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
                 saved = save_pending_email(mail_cfg, email)
                 log(f"メールを保存した（次回再送）: {saved.name}")
                 finish("posted", error=format_errors(errors + [(stage, str(e))]), message_ids=message_ids)
-                warn(f"メール送信失敗: {one_line(str(e), 300)}。pending に保存（{saved.name}）")
+                warn(tr("mail_failed", reason=one_line(str(e), 300), name=saved.name))
     except Exception as e:
         traceback.print_exc()
         fail(errors + [(stage, str(e) or type(e).__name__)])

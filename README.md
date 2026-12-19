@@ -2,7 +2,7 @@
 
 English | [日本語](README.ja.md)
 
-x-tl-digest picks up tech trends from your X "For you" timeline and sends summaries, along with the AI's own take, to Discord and as an email newsletter. On macOS, launchd fetches the timeline every two hours and sends a digest twice a day, at 10:00 and 20:00.
+x-tl-digest picks up tech trends from your X "For you" timeline and sends summaries, along with the AI's own take, to Discord and as an email newsletter. On macOS, launchd fetches the timeline every two hours and sends a digest twice a day, at 10:00 and 20:00. On Linux, cron can run the same schedule.
 
 ## The era of humans reading newsletters is over
 
@@ -45,13 +45,17 @@ launchd starts two kinds of runs.
 6. If `[mail]` is enabled, sends the same content as an HTML email.
 7. Marks every post above the thresholds as sent. Posts beyond `max_candidates`, which were not passed to the summary, are not carried over to the next digest either.
 
-The digest header shows the totals of all fetches since the previous send run. For example (the header itself is in Japanese):
+The digest header shows the totals of all fetches since the previous send run. For example, with `language = "en"`:
+
+```
+Fetches: 6, posts: 512 (401 new) → passed: 48 → topics: 7
+```
+
+With the default `language = "ja"`, the same line reads:
 
 ```
 取得 6回・512件（新規 401件）→ 判定通過 48件 → 7トピック
 ```
-
-This reads: 6 fetches, 512 posts (401 new), 48 above the thresholds, 7 topics.
 
 More fetches mean more posts for Clef to classify, at roughly the same rate. Choose the number of collect runs with your Workers AI usage in mind.
 
@@ -68,7 +72,7 @@ The timeline is fetched by calling X's private API with the cookies of a logged-
 
 ## Requirements
 
-- macOS (secrets live in the Keychain, scheduling uses launchd)
+- macOS or Linux. On macOS, secrets live in the Keychain and launchd runs the jobs. On Linux, secrets come from environment variables and cron runs the jobs.
 - [uv](https://docs.astral.sh/uv/)
 - An X account and its cookies (`auth_token` and `ct0`)
 - A Discord webhook URL
@@ -76,7 +80,7 @@ The timeline is fetched by calling X's private API with the cookies of a logged-
 - The `claude` CLI (Claude Code), logged in
 - For email: a mail-sending API (a Google Apps Script web app, see below)
 
-The prompts, the summaries, and the takes are in Japanese. To change the language, edit `SUMMARY_PROMPT` in `digest.py`.
+The digest is in Japanese by default. Set `language = "en"` in `config.toml` to get it in English (see [Language and time zone](#language-and-time-zone)).
 
 ## Setup
 
@@ -86,14 +90,14 @@ Create your config, then edit the reader description (`[summary] profile`) and a
 cp config.example.toml config.toml
 ```
 
-Secrets go in the Keychain. The account name defaults to your login user name; set `keychain_account` in `config.toml` to change it.
+On macOS, secrets go in the Keychain. The account name defaults to your login user name; set `keychain_account` in `config.toml` to change it. The service names below are the defaults; change them under `[keychain]` in `config.toml`. On other systems, the secrets come from the environment variables in the last column (see [Without the Keychain](#without-the-keychain)).
 
-| Purpose | Keychain service name |
-|---|---|
-| X cookies (JSON with `auth_token` and `ct0`) | `x-tl-digest.x-cookies` |
-| Discord webhook URL | `x-tl-digest.discord-webhook` |
-| Mail-sending API URL (email only) | `claudecode-mail-proxy.url` |
-| Mail-sending API token (email only) | `claudecode-mail-proxy.token` |
+| Purpose | Keychain service name | `[keychain]` key | Environment variable |
+|---|---|---|---|
+| X cookies (JSON with `auth_token` and `ct0`) | `x-tl-digest.x-cookies` | `x_cookies` | `X_TL_DIGEST_X_COOKIES` |
+| Discord webhook URL | `x-tl-digest.discord-webhook` | `discord_webhook` | `X_TL_DIGEST_DISCORD_WEBHOOK` |
+| Mail-sending API URL (email only) | `claudecode-mail-proxy.url` | `mail_url` | `X_TL_DIGEST_MAIL_URL` |
+| Mail-sending API token (email only) | `claudecode-mail-proxy.token` | `mail_token` | `X_TL_DIGEST_MAIL_TOKEN` |
 
 ```sh
 security add-generic-password -U -s x-tl-digest.x-cookies -a "$USER" \
@@ -103,6 +107,21 @@ security add-generic-password -U -s x-tl-digest.discord-webhook -a "$USER" \
 ```
 
 You can find the cookies in DevTools while logged in to x.com. When they expire, run the same command again.
+
+### Without the Keychain
+
+On any system other than macOS, `digest.py` does not use the Keychain or `[keychain]`. It reads each secret from the environment variable in the table above, and a run fails with the variable's name when one is missing. Keep the values in a file that only you can read, and load it before each run (see [Running on Linux with cron](#running-on-linux-with-cron)).
+
+```sh
+# ~/.config/x-tl-digest/env (chmod 600)
+export X_TL_DIGEST_X_COOKIES='{"auth_token":"...","ct0":"..."}'
+export X_TL_DIGEST_DISCORD_WEBHOOK='https://discord.com/api/webhooks/...'
+# Only when sending email
+export X_TL_DIGEST_MAIL_URL='https://script.google.com/macros/s/.../exec'
+export X_TL_DIGEST_MAIL_TOKEN='...'
+```
+
+On macOS, X sometimes updates `ct0` and `digest.py` writes the new value back to the Keychain. Without the Keychain it cannot do that: it writes one line to the log and keeps using the value from the environment. When the cookies expire, update the file.
 
 ### Sending email
 
@@ -128,6 +147,26 @@ uv run digest.py --no-summary
 sqlite3 -header -column data/digest.sqlite \
   "select p_tech, p_worth, importance, author, substr(text,1,60) from tweets order by p_worth desc limit 40"
 ```
+
+## Language and time zone
+
+Two top-level keys in `config.toml` change the output. Put them above the first `[table]`.
+
+```toml
+language = "en"
+timezone = "America/New_York"
+```
+
+| Key | Values | When omitted |
+|---|---|---|
+| `language` | `"ja"` or `"en"` | `"ja"` |
+| `timezone` | An IANA time zone name, such as `"Asia/Tokyo"`, `"America/New_York"`, or `"UTC"` | `+09:00` |
+
+`language` sets the language of the summary prompt, so the summaries and the takes are written in that language. It also sets the Discord header, field names, and warnings, and the email subject and labels. The posts themselves are passed to the summary as they are. The log, the `runs` table, and the command-line help stay in Japanese. So do the error details that `digest.py` itself writes after the colon in a warning, such as a timeout or a failed `claude -p`.
+
+`timezone` sets the time shown in the log, the Discord header, and the email. The times stored in `data/digest.sqlite` are always UTC. It does not change when the runs start; launchd and cron decide that.
+
+On Linux, `timezone` needs the system time zone database (the `tzdata` package on Debian and Ubuntu). When the name cannot be found, `digest.py` stops before doing anything.
 
 ## Running manually
 
@@ -171,6 +210,26 @@ Both jobs log to `logs/digest.log`. Per-run counts and Discord message IDs are r
 | `collect_failed` | A collect run failed |
 | `dry_run` | Run with `--dry-run` |
 | `classified_only` | Run with `--no-summary` |
+
+## Running on Linux with cron
+
+On Linux, schedule the two runs with cron. cron runs jobs with a short `PATH` and none of your shell's environment, so the job sets `PATH` and loads the secrets file from [Without the Keychain](#without-the-keychain) itself.
+
+Find the directories that hold `uv`, `cf`, and `claude`:
+
+```sh
+command -v uv cf claude
+```
+
+Then add two lines with `crontab -e`. Replace `/home/you/x-tl-digest` with the path of your checkout, and put the directories you found in `PATH`.
+
+```
+PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
+0 10,20 * * * cd /home/you/x-tl-digest && . "$HOME/.config/x-tl-digest/env" && uv run digest.py >> logs/digest.log 2>&1
+0 0,2,4,6,8,12,14,16,18,22 * * * cd /home/you/x-tl-digest && . "$HOME/.config/x-tl-digest/env" && uv run digest.py --collect >> logs/digest.log 2>&1
+```
+
+Create the log directory once with `mkdir -p logs`. The hours in the crontab are in the time zone that cron uses, usually the system time zone. `timezone` in `config.toml` does not change them. Before the first scheduled run, run `uv run digest.py --dry-run` in a shell where you have loaded the same file and `PATH`.
 
 ## Tests
 

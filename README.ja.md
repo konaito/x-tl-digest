@@ -2,7 +2,7 @@
 
 [English](README.md) | 日本語
 
-X のおすすめTLから技術トレンドを拾い、要約とAIの所感を Discord とメルマガで送る。macOS の launchd が2時間おきにTLを取得し、毎日10時と20時にまとめて送る。
+X のおすすめTLから技術トレンドを拾い、要約とAIの所感を Discord とメルマガで送る。macOS の launchd が2時間おきにTLを取得し、毎日10時と20時にまとめて送る。Linux では cron で同じ時刻に動かせる。
 
 ## 人間がメルマガを読む時代は終わった
 
@@ -45,10 +45,16 @@ launchd は2種類の回を起動する。
 6. `[mail]` を有効にしていれば、同じ内容を HTML メールで送る。
 7. しきい値を超えた投稿を全部、送信済みにする。`max_candidates` を超えて要約に渡さなかった投稿も、次号には持ち越さない。
 
-ダイジェストのヘッダには、前回の送信の回より後の取得を合算した件数が出る。次はその例である。
+ダイジェストのヘッダには、前回の送信の回より後の取得を合算した件数が出る。次は `language = "ja"`（既定）のときの例である。
 
 ```
 取得 6回・512件（新規 401件）→ 判定通過 48件 → 7トピック
+```
+
+`language = "en"` のときは、同じ行が英語で出る。
+
+```
+Fetches: 6, posts: 512 (401 new) → passed: 48 → topics: 7
 ```
 
 取得の回数を増やすと、Clef で判定する投稿もほぼ同じ割合で増える。Workers AI の利用量を見て回数を決めてほしい。
@@ -66,7 +72,7 @@ launchd は2種類の回を起動する。
 
 ## 必要なもの
 
-- macOS（秘密は Keychain、定期実行は launchd に置く）
+- macOS か Linux。macOS では秘密を Keychain に置き、launchd で定期実行する。Linux では秘密を環境変数で渡し、cron で定期実行する。
 - [uv](https://docs.astral.sh/uv/)
 - X のアカウントと、その cookie（`auth_token` と `ct0`）
 - Discord の Webhook URL
@@ -82,14 +88,14 @@ launchd は2種類の回を起動する。
 cp config.example.toml config.toml
 ```
 
-秘密は Keychain に入れる。アカウント名は既定でログインユーザー名で、`config.toml` の `keychain_account` で変えられる。
+macOS では、秘密を Keychain に入れる。アカウント名は既定でログインユーザー名で、`config.toml` の `keychain_account` で変えられる。下の表のサービス名は既定の値で、`config.toml` の `[keychain]` で変えられる。macOS 以外では、表の右端の環境変数から秘密を読む（「Keychain が無い環境」の節）。
 
-| 用途 | Keychain のサービス名 |
-|---|---|
-| X の cookie（`auth_token` と `ct0` の JSON） | `x-tl-digest.x-cookies` |
-| Discord Webhook URL | `x-tl-digest.discord-webhook` |
-| メール送信 API の URL（メールを送るときだけ） | `claudecode-mail-proxy.url` |
-| メール送信 API の token（メールを送るときだけ） | `claudecode-mail-proxy.token` |
+| 用途 | Keychain のサービス名 | `[keychain]` のキー | 環境変数 |
+|---|---|---|---|
+| X の cookie（`auth_token` と `ct0` の JSON） | `x-tl-digest.x-cookies` | `x_cookies` | `X_TL_DIGEST_X_COOKIES` |
+| Discord Webhook URL | `x-tl-digest.discord-webhook` | `discord_webhook` | `X_TL_DIGEST_DISCORD_WEBHOOK` |
+| メール送信 API の URL（メールを送るときだけ） | `claudecode-mail-proxy.url` | `mail_url` | `X_TL_DIGEST_MAIL_URL` |
+| メール送信 API の token（メールを送るときだけ） | `claudecode-mail-proxy.token` | `mail_token` | `X_TL_DIGEST_MAIL_TOKEN` |
 
 ```sh
 security add-generic-password -U -s x-tl-digest.x-cookies -a "$USER" \
@@ -99,6 +105,21 @@ security add-generic-password -U -s x-tl-digest.discord-webhook -a "$USER" \
 ```
 
 cookie は、x.com にログインしたブラウザの DevTools で確認できる。切れたら同じコマンドで入れ直す。
+
+### Keychain が無い環境
+
+macOS 以外では、`digest.py` は Keychain も `[keychain]` も使わない。秘密は上の表の環境変数から読む。環境変数が無いときは、その変数の名前を出して失敗する。値は自分だけが読めるファイルに書き、実行の前に読み込む（「Linux で cron から動かす」の節）。
+
+```sh
+# ~/.config/x-tl-digest/env（chmod 600）
+export X_TL_DIGEST_X_COOKIES='{"auth_token":"...","ct0":"..."}'
+export X_TL_DIGEST_DISCORD_WEBHOOK='https://discord.com/api/webhooks/...'
+# メールも送るときだけ
+export X_TL_DIGEST_MAIL_URL='https://script.google.com/macros/s/.../exec'
+export X_TL_DIGEST_MAIL_TOKEN='...'
+```
+
+X は `ct0` を更新することがある。macOS では `digest.py` が新しい値を Keychain に書き戻す。Keychain が無い環境では書き戻さず、ログに1行残して環境変数の値を使い続ける。cookie が切れたら、このファイルを書き換える。
 
 ### メールも送るとき
 
@@ -124,6 +145,26 @@ uv run digest.py --no-summary
 sqlite3 -header -column data/digest.sqlite \
   "select p_tech, p_worth, importance, author, substr(text,1,60) from tweets order by p_worth desc limit 40"
 ```
+
+## 言語と時刻帯
+
+`config.toml` の次の2つのキーで出力を変えられる。どちらも最初の `[テーブル]` より上に書く。
+
+```toml
+language = "en"
+timezone = "America/New_York"
+```
+
+| キー | 値 | 省いたとき |
+|---|---|---|
+| `language` | `"ja"` か `"en"` | `"ja"` |
+| `timezone` | IANA の時刻帯の名前（`"Asia/Tokyo"`、`"America/New_York"`、`"UTC"` など） | `+09:00` |
+
+`language` は要約の指示の言語を決める。要約とAIの所感は、その言語で書かれる。Discord の見出し、フィールド名、警告、メールの件名とラベルも、その言語で出る。投稿の本文は訳さずに要約に渡す。ログ、`runs` テーブル、コマンドのヘルプは日本語のままである。警告のコロンの後ろに出る `digest.py` 自身のエラーの説明（タイムアウトや `claude -p` の失敗など）も日本語のままである。
+
+`timezone` は、ログ、Discord の見出し、メールに出す時刻の時刻帯を決める。`data/digest.sqlite` に残す時刻は、この設定にかかわらず UTC である。実行を始める時刻は変わらない。始める時刻は launchd や cron が決める。
+
+Linux で `timezone` を使うには、OS の時刻帯のデータが要る（Debian と Ubuntu では `tzdata` パッケージ）。名前が見つからないときは、`digest.py` は何もせずに止まる。
 
 ## 手動実行
 
@@ -167,6 +208,26 @@ launchd で動かすときは、リポジトリを `~/Documents` の外に置く
 | `collect_failed` | 取得だけの回が失敗した |
 | `dry_run` | `--dry-run` で実行した |
 | `classified_only` | `--no-summary` で実行した |
+
+## Linux で cron から動かす
+
+Linux では、2種類の回を cron で起動する。cron はジョブを短い `PATH` で動かし、シェルの環境変数も渡さない。そのため、ジョブの中で `PATH` を決め、「Keychain が無い環境」の節のファイルを読み込む。
+
+まず、`uv`、`cf`、`claude` の置き場所を調べる。
+
+```sh
+command -v uv cf claude
+```
+
+次に `crontab -e` で2行を足す。`/home/you/x-tl-digest` は自分のチェックアウトのパスに、`PATH` は調べたディレクトリに置き換える。
+
+```
+PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
+0 10,20 * * * cd /home/you/x-tl-digest && . "$HOME/.config/x-tl-digest/env" && uv run digest.py >> logs/digest.log 2>&1
+0 0,2,4,6,8,12,14,16,18,22 * * * cd /home/you/x-tl-digest && . "$HOME/.config/x-tl-digest/env" && uv run digest.py --collect >> logs/digest.log 2>&1
+```
+
+ログのディレクトリは、最初に `mkdir -p logs` で作っておく。crontab の時刻は cron の時刻帯で決まり、ふつうは OS の時刻帯である。`config.toml` の `timezone` では変わらない。初めて定期実行に任せる前に、同じファイルと `PATH` を読み込んだシェルで `uv run digest.py --dry-run` を1回流しておく。
 
 ## テスト
 

@@ -1,0 +1,17 @@
+{
+  "summary_failed": [
+    "[x-tl-digest] claude -p 要約で失敗した: claude -p が終了コード 1: boom"
+  ],
+  "collect_streak": [
+    "[x-tl-digest] 取得だけの回が3回続けて失敗した。次に成功するまで、この警告は出さない。TL取得で失敗した: 401 Unauthorized"
+  ],
+  "no_trends_with_fetch_error": [
+    "[x-tl-digest] TL取得で失敗した: 401 Unauthorized"
+  ],
+  "mail_failed": [
+    "[x-tl-digest] メール送信失敗: mail api down。pending に保存（20261219-100000.json）"
+  ],
+  "lock_timeout": [
+    "[x-tl-digest] 別の実行が 0 秒待っても終わらないので、この回は何もせずに終えた"
+  ]
+}
