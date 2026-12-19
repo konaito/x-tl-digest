@@ -134,6 +134,8 @@ security add-generic-password -U -s claudecode-mail-proxy.url -a "$USER" -w 'htt
 security add-generic-password -U -s claudecode-mail-proxy.token -a "$USER" -w '...'
 ```
 
+On other systems, put the URL in `X_TL_DIGEST_MAIL_URL` and the token in `X_TL_DIGEST_MAIL_TOKEN` (see [Without the Keychain](#without-the-keychain)).
+
 Then set `enabled = true` and `to` under `[mail]` in `config.toml`. Set `to` to exactly one address from the API's `ALLOWED_TO`. Only an `ok: true` JSON response counts as sent. If sending fails (an `ok: false`, a non-JSON response, or a network error), the email is saved in `data/pending_mail/`, one line is posted to Discord, and the next run sends it again.
 
 ## Tuning
