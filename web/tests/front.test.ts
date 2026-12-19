@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { render } from "../scripts/word-icons";
-import { type FrontTopic, groupByWord, smallPostImage, thumbnailOf, wholeIssues } from "../src/front";
+import { type FrontTopic, groupByWord, sameDayIssues, smallPostImage, thumbnailOf, wholeIssues } from "../src/front";
 import { FrontPage } from "../src/ui";
 import { markText, wordIcon } from "../src/word-mark";
 import { ICONS } from "../src/word-icons";
@@ -93,8 +93,29 @@ describe("wholeIssues", () => {
   });
 });
 
+describe("当日の号", () => {
+  test("先頭の号と日本時間の日付が同じ号だけを、新しい順のまま残す", () => {
+    const ids = ["2026-12-19-2001", "2026-12-19-1001", "2026-12-18-2001", "2026-12-18-1001"];
+    expect(sameDayIssues(ids.map((id) => sampleIssue({ id }))).map((issue) => issue.id)).toEqual(ids.slice(0, 2));
+    expect(sameDayIssues([sampleIssue({ id: ids[2] })]).map((issue) => issue.id)).toEqual([ids[2]]);
+    expect(sameDayIssues([])).toEqual([]);
+  });
+});
+
+function frontSummaries(page: string): [string, string | null][] {
+  return Array.from(page.matchAll(/<section class="latest" id="([^"]+)"[\s\S]*?<\/section>/g), ([section, id]) =>
+    Array.from(section.matchAll(/<article class="latest-topic" data-topic="(\d+)"[\s\S]*?<\/article>/g), ([article, n]): [string, string | null] => [
+      `${id}#${n}`,
+      article.match(/data-role="summary">([^<]*)<\/p>/)?.[1] ?? null,
+    ]),
+  ).flat();
+}
+
 describe("トップ", () => {
   const latest = sampleIssue({ id: "2026-12-19-2001", sent_at: "2026-12-19T11:01:00Z" });
+  const morning = sampleIssue();
+  const longSummary = `${"切らずに出す長い要約の文。".repeat(12)}最後の文まで出る。`;
+  morning.topics[1].summary = longSummary;
   const topics = [
     row(latest.id, 1, ["Claude Code"], { thumb: "https://example.com/og.png" }),
     row(latest.id, 2, [], { postImages: ["https://pbs.twimg.com/media/A.jpg", "https://pbs.twimg.com/media/B.jpg"] }),
@@ -103,8 +124,34 @@ describe("トップ", () => {
   ];
 
   async function html() {
-    return FrontPage({ latest, keywords: ranked, topics }).toString();
+    return FrontPage({ today: [latest], keywords: ranked, topics }).toString();
   }
+
+  test("当日の号を全部、新しい順に先頭の欄に出し、各号の1つ目のトピックを大きく出す", async () => {
+    const page = await FrontPage({ today: [latest, morning], keywords: ranked, topics }).toString();
+    const ids = Array.from(page.matchAll(/data-role="front-issue" data-issue-id="([^"]+)"/g), (m) => m[1]);
+    expect(ids).toEqual([latest.id, morning.id]);
+    expect(page).toContain('data-role="front-issues" data-count="2"');
+    expect(Array.from(page.matchAll(/<article class="latest-topic" data-topic="(\d+)" data-lead="true"/g), (m) => m[1])).toEqual(["1", "1"]);
+    expect(page.indexOf('data-role="push"')).toBeGreaterThan(page.indexOf(`data-issue-id="${morning.id}"`));
+  });
+
+  test("当日の号の全トピックで要約を切らずに出し、空の要約には段落を出さない", async () => {
+    const page = await FrontPage({ today: [latest, morning], keywords: ranked, topics }).toString();
+    expect(longSummary.length).toBeGreaterThan(150);
+    expect(frontSummaries(page)).toEqual([
+      [`${latest.id}#1`, latest.topics[0].summary],
+      [`${latest.id}#2`, null],
+      [`${morning.id}#1`, morning.topics[0].summary],
+      [`${morning.id}#2`, longSummary],
+    ]);
+  });
+
+  test("当日の号のトピックも、語の欄かそのほかの欄に1回ずつ出る", async () => {
+    const page = await FrontPage({ today: [latest, morning], keywords: ranked, topics }).toString();
+    const refs = Array.from(page.matchAll(/data-role="word-topic" data-issue-id="([^"]+)" data-topic="(\d+)"/g), (m) => `${m[1]}#${m[2]}`);
+    expect(refs.sort()).toEqual(topics.map((t) => `${t.issueId}#${t.topic}`).sort());
+  });
 
   test("全部のトピックが語の欄かそのほかの欄に1回ずつ出る", async () => {
     const page = await html();
@@ -138,16 +185,16 @@ describe("トップ", () => {
     expect(page).toContain(`href="/issues/${latest.id}#t2" data-role="topic-link"`);
   });
 
-  test("通知の欄は最新の号の直後に置き、語の欄の中に入れない", async () => {
-    const page = await html();
+  test("通知の欄は当日の号の直後に置き、語の欄の中に入れない", async () => {
+    const page = await FrontPage({ today: [latest, morning], keywords: ranked, topics }).toString();
     const push = page.indexOf('data-role="push"');
-    expect(push).toBeGreaterThan(page.indexOf('data-role="go-deeper"'));
+    expect(push).toBeGreaterThan(page.lastIndexOf('data-role="go-deeper"'));
     expect(push).toBeLessThan(page.indexOf('data-role="word-front"'));
   });
 
   test("最新の号で画像の無いトピックには、空の画像の枠を出さない", async () => {
     const withWords = { ...latest, topics: latest.topics.map((topic, i) => ({ ...topic, keywords: [i === 0 ? "Claude Code" : "Rust"] })) };
-    const page = await FrontPage({ latest: withWords, keywords: ranked, topics: [row(latest.id, 1, ["Claude Code"]), row(latest.id, 2, ["Rust"])] }).toString();
+    const page = await FrontPage({ today: [withWords], keywords: ranked, topics: [row(latest.id, 1, ["Claude Code"]), row(latest.id, 2, ["Rust"])] }).toString();
     const items = Array.from(page.matchAll(/<article class="latest-topic"[\s\S]*?<\/article>/g), (m) => m[0]);
     expect(items).toHaveLength(2);
     for (const item of items) {
@@ -157,17 +204,17 @@ describe("トップ", () => {
   });
 
   test("全部の号を並べたときは号の数だけを書き、上限で切ったときは全体の号の数とバックナンバーを書く", async () => {
-    const all = await FrontPage({ latest, keywords: ranked, topics, issueTotal: 2 }).toString();
+    const all = await FrontPage({ today: [latest], keywords: ranked, topics, issueTotal: 2 }).toString();
     expect(all).toContain("2号の4トピックを");
     expect(all).toContain('data-issue-total="2"');
     expect(all).not.toContain("バックナンバーから読めます");
-    const cut = await FrontPage({ latest, keywords: ranked, topics, issueTotal: 130 }).toString();
+    const cut = await FrontPage({ today: [latest], keywords: ranked, topics, issueTotal: 130 }).toString();
     expect(cut).toContain("直近2号（全130号）の4トピックを");
     expect(cut).toContain("それより前の号はバックナンバーから読めます。");
   });
 
   test("号が無いときは空の印を出す", async () => {
-    const page = await FrontPage({ keywords: [], topics: [] }).toString();
+    const page = await FrontPage({ today: [], keywords: [], topics: [] }).toString();
     expect(page).toContain('data-role="empty"');
     expect(page).not.toContain('data-role="word-section"');
   });
