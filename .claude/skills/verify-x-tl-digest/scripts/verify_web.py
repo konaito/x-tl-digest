@@ -1281,7 +1281,8 @@ def check_install_button(rec: Recorder, summary: dict, session: str) -> None:
     summary["install_button"] = {"before": before, "real_offer_before_fake": before.get("state") == "offered",
                                  "offered": offered, "after_click": after}
     rec.check(f"{label}: 押すと受け取った event の prompt() を1回呼び、隠れる（prompted）",
-              after.get("prompted") == 1 and after.get("state") == "prompted" and after.get("hidden") is True, after)
+              after.get("prompted") == 1 and after.get("state") == "prompted" and after.get("hidden") is True
+              and after.get("shown") is False, after)
 
 
 def check_pwa(rec: Recorder, summary: dict, session: str) -> None:
