@@ -9,7 +9,7 @@ const TOKEN = '0123456789abcdef'.repeat(4);
 const TO = 'agent@example.com';
 const ACCOUNT_ADDRESS = 'owner@example.com';
 
-function load({ props = { TOKEN, ALLOWED_TO: TO }, aliases = [], sendError = null } = {}) {
+function load({ props = { TOKEN }, aliases = [], sendError = null } = {}) {
   const drafts = [];
   const logs = [];
   const gas = {
@@ -95,7 +95,7 @@ test('digest.py の JSON を受けて送り、ok と messageId と from だけ�
 });
 
 test('FROM を設定すると from に渡し、設定しなければ渡さない', () => {
-  const withFrom = load({ props: { TOKEN, ALLOWED_TO: TO, FROM: 'news@example.org' } });
+  const withFrom = load({ props: { TOKEN, FROM: 'news@example.org' } });
   assert.equal(post(withFrom.gas, digestPayload()).from, 'news@example.org');
   assert.equal(withFrom.drafts[0].options.from, 'news@example.org');
 
@@ -105,13 +105,13 @@ test('FROM を設定すると from に渡し、設定しなければ渡さない
 });
 
 test('FROM がアドレスの形でなければ送らない', () => {
-  const { gas, drafts } = load({ props: { TOKEN, ALLOWED_TO: TO, FROM: 'not an address' } });
+  const { gas, drafts } = load({ props: { TOKEN, FROM: 'not an address' } });
   assertRejected(post(gas, digestPayload()), 'server FROM is not a single email address');
   assert.equal(drafts.length, 0);
 });
 
 test('表示名はリクエストの name、SENDER_NAME の順に使い、どちらも無ければ渡さない', () => {
-  const props = { TOKEN, ALLOWED_TO: TO, SENDER_NAME: 'Digest Bot' };
+  const props = { TOKEN, SENDER_NAME: 'Digest Bot' };
   const fromRequest = load({ props });
   assert.equal(post(fromRequest.gas, digestPayload({ name: 'Weekly' })).from, `Weekly <${ACCOUNT_ADDRESS}>`);
 
@@ -125,17 +125,17 @@ test('表示名はリクエストの name、SENDER_NAME の順に使い、どち
 });
 
 test('宛先が2件だと送らない（digest.py の to は1件だけにする）', () => {
-  const { gas, drafts } = load({ props: { TOKEN, ALLOWED_TO: `${TO},other@example.com` } });
+  const { gas, drafts } = load();
   assertRejected(post(gas, digestPayload({ to: [TO, 'other@example.com'] })), 'to must be a single email address');
   assert.equal(drafts.length, 0);
 });
 
 test('TOKEN が未設定か短ければ、正しい token でも送らない', () => {
-  const unset = load({ props: { ALLOWED_TO: TO } });
+  const unset = load({ props: {} });
   assertRejected(post(unset.gas, digestPayload()), 'server token is not configured');
   assert.equal(unset.drafts.length, 0);
 
-  const short = load({ props: { TOKEN: 'short', ALLOWED_TO: TO } });
+  const short = load({ props: { TOKEN: 'short' } });
   assertRejected(post(short.gas, { ...digestPayload(), token: 'short' }), 'server token is too short');
   assert.equal(short.drafts.length, 0);
 });
@@ -149,21 +149,25 @@ test('token が違う、無い、文字列でないときは unauthorized を返
 });
 
 test('Script Properties の TOKEN の前後の空白は無視する', () => {
-  const { gas } = load({ props: { TOKEN: ` ${TOKEN}\n`, ALLOWED_TO: TO } });
+  const { gas } = load({ props: { TOKEN: ` ${TOKEN}\n` } });
   assert.equal(post(gas, digestPayload()).ok, true);
 });
 
-test('ALLOWED_TO に無い宛先には送らない。大文字と小文字は区別しない', () => {
-  const empty = load({ props: { TOKEN } });
-  assertRejected(post(empty.gas, digestPayload()), 'to is not allowed');
+test('token が合えば、宛先の許可リストを持たずにどの宛先にも送る', () => {
+  const { gas, drafts } = load({ props: { TOKEN, ALLOWED_TO: 'old@example.com' } });
+  assert.equal(post(gas, digestPayload({ to: ['reader@example.net'] })).ok, true);
+  assert.equal(post(gas, { ...digestPayload(), to: ' Reader2@Example.org\n' }).ok, true);
+  assert.deepEqual(drafts.map((d) => d.to), ['reader@example.net', 'Reader2@Example.org']);
+});
 
-  const other = load();
-  assertRejected(post(other.gas, digestPayload({ to: ['stranger@example.com'] })), 'to is not allowed');
-  assert.equal(empty.drafts.length + other.drafts.length, 0);
-
-  const mixedCase = load({ props: { TOKEN, ALLOWED_TO: ' Agent@Example.com , x@example.com' } });
-  assert.equal(post(mixedCase.gas, digestPayload({ to: ['AGENT@example.com'] })).ok, true);
-  assert.equal(mixedCase.drafts[0].to, TO);
+test('宛先が無い、文字列でない、アドレスの形でないときは送らない', () => {
+  const { gas, drafts } = load();
+  assertRejected(post(gas, { ...digestPayload(), to: undefined }), 'to is required');
+  assertRejected(post(gas, { ...digestPayload(), to: ['reader@example.net'] }), 'to is required');
+  for (const to of ['', 'reader', 'reader@example', 'a@example.com; b@example.com', 'Reader <reader@example.net>']) {
+    assertRejected(post(gas, { ...digestPayload(), to }), 'to must be a single email address');
+  }
+  assert.equal(drafts.length, 0);
 });
 
 test('件名と本文の検査', () => {
@@ -199,14 +203,13 @@ test('GET は断る', () => {
 });
 
 test('authorize は設定を確かめ、FROM があれば別名にあることを確かめる', () => {
-  assert.throws(() => load({ props: { ALLOWED_TO: TO } }).gas.authorize(), /server token is not configured/);
-  assert.throws(() => load({ props: { TOKEN } }).gas.authorize(), /ALLOWED_TO is not set/);
+  assert.throws(() => load({ props: {} }).gas.authorize(), /server token is not configured/);
 
   const noFrom = load();
   noFrom.gas.authorize();
   assert.match(noFrom.logs.at(-1), /^ok: FROM is not set/);
 
-  const props = { TOKEN, ALLOWED_TO: TO, FROM: 'News@example.org' };
+  const props = { TOKEN, FROM: 'News@example.org' };
   assert.throws(() => load({ props, aliases: ['other@example.org'] }).gas.authorize(), /is not a send-as alias/);
 
   const alias = load({ props, aliases: ['news@example.org'] });

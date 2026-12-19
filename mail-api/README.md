@@ -14,14 +14,15 @@ This is the Google Apps Script web app that x-tl-digest calls to send its newsle
 
 ## Settings
 
-The sender address, the allowed recipients, and the token are not in the code. They go in Script Properties.
+The sender address and the token are not in the code. They go in Script Properties.
 
 | Key | Required | Contents |
 |---|---|---|
 | `TOKEN` | Yes | A random value that callers must present. At least 32 characters |
-| `ALLOWED_TO` | Yes | Recipients the API may send to, separated by commas. When empty, every recipient is refused |
 | `FROM` | No | The sender address: an address added under "Send mail as" in Gmail settings (Accounts and Import). When omitted, mail is sent from the address of the account that deployed the app. Leave it out to send from the account's own address |
 | `SENDER_NAME` | No | The default display name of the sender. A `name` in the request takes precedence. With neither, Gmail uses the account's name |
+
+The API has no list of allowed recipients. Once the token matches, it sends to any address. Earlier versions read an `ALLOWED_TO` property; this version ignores it, so you can delete it.
 
 Create the token with `openssl rand -hex 32`. Put the same value in the `TOKEN` script property and on the x-tl-digest side.
 
@@ -76,7 +77,6 @@ You can deploy with clasp or with the editor alone. Either way, you set the scri
 Select the `authorize` function in the editor and run it. The first run asks for Gmail permission; allow it. `authorize` checks the following and, if something is wrong, stops with the reason in the execution log.
 
 - `TOKEN` is set and has at least 32 characters.
-- `ALLOWED_TO` is not empty.
 - If `FROM` is set, it is one of this account's send-as addresses.
 
 Run `authorize` again whenever you change `oauthScopes` in `appsscript.json`.
@@ -84,7 +84,7 @@ Run `authorize` again whenever you change `oauthScopes` in `appsscript.json`.
 ## Connecting x-tl-digest
 
 1. Store the web app URL and the token on the x-tl-digest side, as described in [Sending email in the README](../README.md#sending-email).
-2. Under `[mail]` in `config.toml`, list addresses from `ALLOWED_TO` in `to`. The API sends to one recipient per call, so x-tl-digest calls it once for each address in `to`.
+2. Under `[mail]` in `config.toml`, list the recipients in `to`. The API sends to any address, so `to` alone decides who gets the email. The API sends to one recipient per call, so x-tl-digest calls it once for each address in `to`.
 
 ## Calling the API
 
@@ -101,7 +101,7 @@ The body has these fields.
 | Field | Required | Contents |
 |---|---|---|
 | `token` | Yes | The same value as the `TOKEN` script property |
-| `to` | Yes | One recipient. Only addresses in `ALLOWED_TO` are accepted |
+| `to` | Yes | One email address. Any address is accepted |
 | `subject` | Yes | The subject. No line breaks, up to 500 characters |
 | `html` | One of the two | The HTML body |
 | `text` | One of the two | The plain-text body |
@@ -132,7 +132,7 @@ In the editor, open **Deploy** > **Manage deployments**, edit the existing deplo
 
 ## Safety rules
 
-- Anyone can call the web app. Only the `TOKEN` and `ALLOWED_TO` checks stand between a caller and a sent email, so keep `TOKEN` secret. If it leaks, create a new one and replace it both in Script Properties and on the x-tl-digest side.
+- Anyone can call the web app. Only the `TOKEN` check stands between a caller and a sent email, and the API sends to any address, so keep `TOKEN` secret. If it leaks, create a new one and replace it both in Script Properties and on the x-tl-digest side.
 - Do not put the token in the code. If you deploy code that contains it, that version stays in the Apps Script version history.
 - The sender is fixed to `FROM` or the account's address. A request cannot change it.
 - `oauthScopes` contains only `https://mail.google.com/`. `GmailApp` needs it to send mail. It covers reading and writing all of Gmail.

@@ -11,6 +11,7 @@ import digest
 from conftest import FAKE_WEBHOOK
 
 REAL_SEND_EMAIL = digest.send_email
+GMAIL_ERROR = "Service invoked too many times for one day: email."
 ALICE = "alice@example.com"
 BOB = "bob@example.com"
 
@@ -31,8 +32,8 @@ class Response:
 
 @pytest.fixture
 def api(env, monkeypatch):
-    """mail-api/src/Code.js の validateMail_ と同じく、to が許可した1件のアドレスのときだけ受け付ける。"""
-    state = SimpleNamespace(allowed={ALICE, BOB}, unreachable=set(), requests=[])
+    """mail-api/src/Code.js の validateMail_ と同じく、to が1件のアドレスのときだけ受け付ける。refused の宛先には Gmail の送信の失敗を返す。"""
+    state = SimpleNamespace(refused=set(), unreachable=set(), requests=[])
 
     def fake_urlopen(req, timeout):
         body = json.loads(req.data)
@@ -42,8 +43,8 @@ def api(env, monkeypatch):
             raise urllib.error.URLError("timed out")
         if not re.fullmatch(r"[^\s@,]+@[^\s@,]+", to):
             return Response({"ok": False, "error": "to must be a single email address"})
-        if to not in state.allowed:
-            return Response({"ok": False, "error": "to is not allowed"})
+        if to in state.refused:
+            return Response({"ok": False, "error": GMAIL_ERROR})
         return Response({"ok": True, "messageId": f"m{len(state.requests)}", "from": "sender"})
 
     secrets = {digest.WEBHOOK_SERVICE: FAKE_WEBHOOK, digest.KEYCHAIN_SERVICES["mail_url"]: "https://mail.example/exec",
@@ -84,7 +85,7 @@ def test_each_recipient_gets_its_own_api_call(env, api):
 
 
 def test_one_failing_recipient_does_not_stop_the_others(env, api):
-    api.allowed = {BOB}
+    api.refused = {ALICE}
     env.fetches = [[1, 2]]
 
     assert env.run() == 0
@@ -94,16 +95,16 @@ def test_one_failing_recipient_does_not_stop_the_others(env, api):
     (saved,) = pending_files()
     assert saved["to"] == [ALICE] and saved["subject"] == subject
     assert env.last_run()["status"] == "posted"
-    assert env.last_run()["error"] == "メール送信: メール送信 API が失敗を返した: to is not allowed"
+    assert env.last_run()["error"] == f"メール送信: メール送信 API が失敗を返した: {GMAIL_ERROR}"
     assert len(warnings(env)) == 1 and "メール送信失敗" in warnings(env)[0]
 
 
 def test_next_send_run_resends_only_to_the_failed_recipient(env, api):
-    api.allowed = {BOB}
+    api.refused = {ALICE}
     env.fetches = [[1, 2]]
     assert env.run() == 0
     first_text = api.requests[-1]["text"]
-    api.allowed = {ALICE, BOB}
+    api.refused = set()
     api.requests.clear()
     env.fetches = [[3]]
 

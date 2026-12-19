@@ -76,7 +76,7 @@ profile = "日本のインディー開発者・スタートアップ創業者。
 
 [mail]
 # Discord と同じ内容をメルマガ（HTMLメール）でも送る。送信は Google Apps Script の Web アプリ（メール送信 API）に POST する。
-# API の URL と token は Keychain に入れる（README の「メールを送る」）。送信元は API 側で固定され、宛先も API 側が許可したものだけ通る。
+# API の URL と token は Keychain に入れる（README の「メールを送る」）。送信元は API 側で固定される。API は token が合えばどの宛先にも送るので、宛先は下の to だけで決まる。
 enabled = false
 # 宛先。API は1回に1件の宛先にしか送らないので、複数書くと1件ずつ送る（例: ["agent@example.com", "reader@example.com"]）。
 to = ["agent@example.com"]
