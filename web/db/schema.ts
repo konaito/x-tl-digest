@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from "void/schema-d1";
+import { index, integer, primaryKey, real, sqliteTable, text } from "void/schema-d1";
 
 // 号1件を1行に置く。body は受け取った Issue の JSON。一覧と検索に使う列は body から作って並べて持つ
 export const issues = sqliteTable("issues", {
@@ -16,3 +16,77 @@ export const issues = sqliteTable("issues", {
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
+
+export const stateTweets = sqliteTable(
+  "state_tweets",
+  {
+    id: text("id").primaryKey(),
+    author: text("author"),
+    authorName: text("author_name"),
+    text: text("text"),
+    quotedText: text("quoted_text"),
+    lang: text("lang"),
+    createdAt: text("created_at"),
+    likes: integer("likes"),
+    retweets: integer("retweets"),
+    views: integer("views"),
+    urls: text("urls").notNull(),
+    fetchedAt: text("fetched_at").notNull(),
+    pTech: real("p_tech"),
+    pWorth: real("p_worth"),
+    importance: real("importance"),
+    classifiedAt: text("classified_at"),
+    sendId: integer("send_id"),
+    receivedAt: text("received_at").notNull(),
+  },
+  (t) => [index("state_tweets_send_fetched_idx").on(t.sendId, t.fetchedAt), index("state_tweets_fetched_idx").on(t.fetchedAt)],
+);
+
+export const stateCollects = sqliteTable(
+  "state_collects",
+  {
+    source: text("source").notNull(),
+    localRunId: integer("local_run_id").notNull(),
+    startedAt: text("started_at").notNull(),
+    finishedAt: text("finished_at"),
+    status: text("status").notNull(),
+    fetched: integer("fetched"),
+    inserted: integer("inserted"),
+    classified: integer("classified"),
+    errors: text("errors").notNull(),
+    receivedAt: text("received_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.source, t.localRunId] }),
+    index("state_collects_started_idx").on(t.startedAt),
+    index("state_collects_status_finished_idx").on(t.status, t.finishedAt),
+  ],
+);
+
+export const stateSends = sqliteTable(
+  "state_sends",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    status: text("status").notNull(),
+    startedAt: text("started_at").notNull(),
+    finishedAt: text("finished_at"),
+    passed: integer("passed"),
+    trends: integer("trends"),
+    discordMessageIds: text("discord_message_ids"),
+    stats: text("stats"),
+    error: text("error"),
+  },
+  (t) => [index("state_sends_status_started_idx").on(t.status, t.startedAt)],
+);
+
+export const statePending = sqliteTable(
+  "state_pending",
+  {
+    kind: text("kind").notNull(),
+    key: text("key").notNull(),
+    body: text("body").notNull(),
+    rejected: text("rejected"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.kind, t.key] })],
+);
