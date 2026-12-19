@@ -253,9 +253,35 @@ def tidy_keywords(raw) -> tuple[list[str], int]:
     return kept[:KEYWORDS_PER_TOPIC], len(raw) - len(kept[:KEYWORDS_PER_TOPIC])
 
 
+POST_IMAGE_HOST = "pbs.twimg.com"
+POST_IMAGES_MAX = 4
+
+
+def tidy_images(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    kept: list[str] = []
+    for value in raw:
+        if len(kept) == POST_IMAGES_MAX:
+            break
+        if not isinstance(value, str) or len(value) > 2000 or value in kept:
+            continue
+        parts = urllib.parse.urlsplit(value)
+        if parts.scheme == "https" and parts.hostname == POST_IMAGE_HOST:
+            kept.append(value)
+    return kept
+
+
+def stored_post(post: dict) -> dict:
+    images = tidy_images(post.get("images"))
+    rest = {k: v for k, v in post.items() if k != "images"}
+    return {**rest, "images": images} if images else rest
+
+
 def stored(issue: dict) -> dict:
-    """/issues/<id>.json が返す形。どのトピックにも整えた keywords（無ければ []）が付く。"""
-    return {**issue, "topics": [{**t, "keywords": tidy_keywords(t.get("keywords", []))[0]} for t in issue["topics"]]}
+    """/issues/<id>.json が返す形。どのトピックにも整えた keywords（無ければ []）が付き、posts の images は整えた形（空なら無し）になる。"""
+    return {**issue, "topics": [{**t, "keywords": tidy_keywords(t.get("keywords", []))[0],
+                                 "posts": [stored_post(post) for post in t["posts"]]} for t in issue["topics"]]}
 
 
 def dropped_keywords(issue: dict) -> int:
@@ -852,6 +878,15 @@ FIXTURE_D = issue("2026-10-01T09:00:00+09:00", "ja", "digest", [
     topic("d4", "前後に空白のある語と40字の語", summary="残る語のトピック。", keywords=["  Zig  ", FORTY_CHARS]),
 ])
 D_DROPPED_WORDS = ["x" * 41, "Solid", "Lit"]
+POST_IMAGES = [f"https://pbs.twimg.com/media/verify{i}.jpg" for i in range(6)]
+FIXTURE_A["topics"][0]["posts"][0]["images"] = POST_IMAGES[:2]
+FIXTURE_D["topics"][0]["posts"] = [{"author": "author1", "url": "https://example.com/d1/post/1", "text": "images が配列でない投稿。",
+                                    "images": POST_IMAGES[0]}]
+FIXTURE_D["topics"][3]["posts"] = [{"author": "author1", "url": "https://example.com/d4/post/1", "text": "画像を整える投稿。",
+                                    "images": [POST_IMAGES[0], "http://pbs.twimg.com/media/http.jpg",
+                                               "https://pbs.twimg.com.evil.example/media/host.jpg",
+                                               "https://video.twimg.com/media/video.mp4", 42, None, POST_IMAGES[0],
+                                               *POST_IMAGES[1:]]}]
 
 
 def filler(minute: int) -> dict:
@@ -1395,7 +1430,10 @@ def drive_local(rec: Recorder, summary: dict, session: str, token: str, wrong: s
               created_d.json() == {"ok": True, "id": FIXTURE_D["id"], "created": True,
                                    "keywords_dropped": dropped_keywords(FIXTURE_D)},
               created_d.body[:300].decode(errors="replace"))
-    check_issue_json(rec, f"{path_d}.json", rec.fetch("issue D json", f"{path_d}.json"), stored(FIXTURE_D))
+    json_d = check_issue_json(rec, f"{path_d}.json", rec.fetch("issue D json", f"{path_d}.json"), stored(FIXTURE_D))
+    images_d = [[p.get("images") for p in t["posts"]] for t in (json_d or {}).get("topics", [])]
+    rec.check(f"号 D の posts の images: 配列でない値は無しになり、ほかは pbs.twimg.com の https だけを重複なしで{POST_IMAGES_MAX}枚まで残す",
+              images_d == [[None], [], [], [POST_IMAGES[:POST_IMAGES_MAX]]], images_d)
     check_issue_page(rec, f"号のページ {path_d}", rec.fetch("issue D", path_d), stored(FIXTURE_D), None, all_ids[-1])
     with_d = keyword_list(issues + fillers + [FIXTURE_D])
     got_d = dict(check_api_keywords(rec, "号 D の後の /api/keywords?limit=500",
