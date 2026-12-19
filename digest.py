@@ -1291,7 +1291,13 @@ def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int) -> None:
             (run_id, since, STATE_PUSH_MAX_RUNS),
         ).fetchall()
         for run in earlier:
-            api.call("POST", "/collects", {"collect": state_collect(run, api.source)})
+            try:
+                api.call("POST", "/collects", {"collect": state_collect(run, api.source)})
+            except StateError as e:
+                if e.status not in (400, 413):
+                    raise
+                log(f"受け口が取得の回 {run['id']} を受け取らなかった。送り直さない: {one_line(str(e), 200)} "
+                    f"{json.dumps((e.data or {}).get('problems'), ensure_ascii=False)[:500]}")
             db.execute("UPDATE runs SET pushed_at = ? WHERE id = ?", (now_iso(), run["id"]))
             db.commit()
         rows = db.execute(

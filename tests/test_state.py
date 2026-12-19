@@ -193,6 +193,21 @@ def test_failed_push_keeps_the_exit_code_and_the_next_collect_catches_up(env, st
     assert state.calls[-1][2]["collect"] == state.collects[1], "この回の結果は最後の束に付ける"
 
 
+def test_an_earlier_run_the_api_rejects_does_not_block_later_pushes(env, state, capsys):
+    env.fetches = [[1], [2]]
+    state.failures["POST /collects"] = [503, 503, 503]
+    assert env.run("--collect") == 0             # 1回目は送れない
+    state.failures["POST /collects"] = [400]     # 2回目は、前の回の結果が形の誤りで断られる
+
+    assert env.run("--collect") == 0
+
+    first, second = [r["id"] for r in env.sql("SELECT id FROM runs ORDER BY id")]
+    assert [c["local_run_id"] for c in state.collects] == [second], "断られた前の回を飛ばして、この回を送る"
+    assert sorted(state.tweets) == ["1", "2"]
+    assert env.sql("SELECT pushed_at FROM runs WHERE id = ?", first)[0]["pushed_at"] is not None, "次の回で送り直さない"
+    assert f"受け口が取得の回 {first} を受け取らなかった" in capsys.readouterr().out
+
+
 def test_push_skips_consumed_and_old_rows_and_splits_by_200(env, state):
     env.fetches = [[1], list(range(1000, 1450))]
     assert env.run() == 0                       # 送信の回が 1 を送った扱いにする
