@@ -51,6 +51,8 @@ type LayoutProps = {
   children: Child;
 };
 
+const VISIT_PAGES: readonly Page[] = ["front", "index", "issue", "keywords", "keyword"];
+
 const NAV_ITEMS = [
   { item: "front", href: "/", label: "最新号", pages: ["front"] },
   { item: "archive", href: "/archive", label: "バックナンバー", pages: ["index"] },
@@ -76,6 +78,7 @@ export function Layout({ title, description, page, lang = "ja", alternates = [],
         <link rel="icon" href="/mark.svg" sizes="any" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" />
         <link rel="stylesheet" href="/style.css" />
+        {VISIT_PAGES.includes(page) && <script src="/visits.js" defer></script>}
         {edition && <script src="/contents.js" defer></script>}
         <link rel="alternate" type="application/atom+xml" title={SITE.name} href="/feed.xml" />
         {alternates.map((a) => (
