@@ -297,6 +297,8 @@ PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
 - `/search?q=<語>`: 見出し、要約、所感に語を含むトピックを、号をまたいで探す
 - `/feed.xml`（Atom）、`/issues/<id>.md`、`/issues/<id>.json`、`/api/issues`、`/llms.txt`: 同じ中身をフィードリーダーと AI エージェント向けに出す
 
+`news.konaito.com` で開いたときだけ、作者のアクセス解析（analytics.fybe.jp）のタグを読み込む（[web/public/visits.js](web/public/visits.js)）。ほかのホスト名では読み込まない。検索の結果のページでは読み込まない。検索した語と、`/keywords?k=<語>` の語は送らない。
+
 号の `id` は、日本時間の送信時刻を `YYYY-MM-DD-HHMM` にしたものである。新しい号は `POST /api/issues` で受け取る。ヘッダは `Authorization: Bearer <token>`、本文は号1件の JSON にする。号の形は [web/src/issue.ts](web/src/issue.ts) の `IssueSchema` にある。新しい `id` なら 201、同じ `id` なら上書きして 200、形の誤りは 400、token が無いか違うときは 401 を返す。
 
 サイトは Cloudflare Workers で動く [Void](https://void.cloud) のアプリで、号を D1 に置く。手元では次のように動かす。

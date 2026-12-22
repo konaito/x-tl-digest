@@ -299,6 +299,8 @@ Create the log directory once with `mkdir -p logs`. The hours in the crontab are
 - `/search?q=<words>`: topics whose title, summary, or take contain the words, across all issues
 - `/feed.xml` (Atom), `/issues/<id>.md`, `/issues/<id>.json`, `/api/issues`, and `/llms.txt`: the same content for feed readers and AI agents
 
+Only on `news.konaito.com`, the pages load the author's analytics tag from analytics.fybe.jp ([web/public/visits.js](web/public/visits.js)). Under any other host name nothing is loaded. The search results page does not load it, and neither the words searched for nor the word in `/keywords?k=<word>` is sent.
+
 The `id` of an issue is its send time in Japan time, as `YYYY-MM-DD-HHMM`. New issues come in through `POST /api/issues` with `Authorization: Bearer <token>` and one issue as the JSON body. The shape of an issue is `IssueSchema` in [web/src/issue.ts](web/src/issue.ts). A new `id` returns 201, the same `id` again overwrites the issue and returns 200, a wrong shape returns 400, and a missing or wrong token returns 401.
 
 The site is a [Void](https://void.cloud) app on Cloudflare Workers, and it stores the issues in D1. To run it on your machine:
