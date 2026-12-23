@@ -99,6 +99,7 @@ On macOS, secrets go in the Keychain. The account name defaults to your login us
 | Mail-sending API URL (email only) | `claudecode-mail-proxy.url` | `mail_url` | `X_TL_DIGEST_MAIL_URL` |
 | Mail-sending API token (email only) | `claudecode-mail-proxy.token` | `mail_token` | `X_TL_DIGEST_MAIL_TOKEN` |
 | Web archive API token (web archive only) | `x-tl-digest.news-token` | `web_token` | `X_TL_DIGEST_WEB_TOKEN` |
+| Fallback login for `claude` (only with `fallback_auth`) | `x-tl-digest.claude-fallback-token` | `claude_fallback_token` | `X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN` |
 
 ```sh
 security add-generic-password -U -s x-tl-digest.x-cookies -a "$USER" \
@@ -122,6 +123,8 @@ export X_TL_DIGEST_MAIL_URL='https://script.google.com/macros/s/.../exec'
 export X_TL_DIGEST_MAIL_TOKEN='...'
 # Only when posting to the web archive
 export X_TL_DIGEST_WEB_TOKEN='...'
+# Only with [summary] fallback_auth
+export X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN='...'
 # Only when fetching and sending run on different machines
 export X_TL_DIGEST_STATE_TOKEN='...'
 export X_TL_DIGEST_CF_AI_TOKEN='...'   # only on the machine that runs --state remote
@@ -171,6 +174,24 @@ On a network error, a timeout, a 5xx, a 408, or a 429, it tries up to 3 times wi
 The next send run posts the saved digests again, oldest first, and deletes each file once it is posted. A digest that got a 400 or a 413 will not pass on a retry, so it is renamed to `<id>.json.rejected` and the run moves on to the next one. On a 401, a 403, a 404, or a temporary error, the run stops resending and keeps the files. Collect runs do not resend.
 
 `--dry-run` neither posts nor reads the token. With `--issue-preview <path>`, it writes the digest JSON it would post to that path.
+
+### Fallback login for usage limits
+
+When the account that `claude` is logged in to reaches its usage limit, the summary fails and that digest is not sent. If you have a second account, `digest.py` can continue once with it. Without this setting, nothing changes.
+
+1. Run `claude setup-token` and approve it in the browser with the second account. It prints a token that lasts one year.
+2. Put the token in the Keychain. This command asks for the value, so it does not stay in your shell history. On other systems, put it in `X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN`.
+3. Set `fallback_auth = true` under `[summary]` in `config.toml`.
+
+```sh
+security add-generic-password -U -s x-tl-digest.claude-fallback-token -a "$USER" -w
+```
+
+- `digest.py` moves to the fallback only when `claude -p` stops at a usage limit. An expired login, an overloaded API, a temporary 429, a timeout, or a malformed answer fails the run as before.
+- The token goes to `claude` in the environment variable `CLAUDE_CODE_OAUTH_TOKEN`. `ANTHROPIC_API_KEY` is removed from the environment of that call, so it is never billed to an API key.
+- A login that reached its limit is recorded in `data/claude_limits.json` and is not called until its reset time. If the reset time cannot be read, it is tried again after 6 hours. After switching to another account, delete this file so that the new login is used right away.
+- When both logins are at their limit, `claude` is not called, and the Discord warning says when each one comes back.
+- The log says when a digest was written with the fallback. The digest itself does not change.
 
 ## Tuning
 
