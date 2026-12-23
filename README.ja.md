@@ -97,6 +97,7 @@ macOS では、秘密を Keychain に入れる。アカウント名は既定で�
 | メール送信 API の URL（メールを送るときだけ） | `claudecode-mail-proxy.url` | `mail_url` | `X_TL_DIGEST_MAIL_URL` |
 | メール送信 API の token（メールを送るときだけ） | `claudecode-mail-proxy.token` | `mail_token` | `X_TL_DIGEST_MAIL_TOKEN` |
 | Web 版の受け取り API の token（Web 版にも載せるときだけ） | `x-tl-digest.news-token` | `web_token` | `X_TL_DIGEST_WEB_TOKEN` |
+| 要約の予備の認証（`fallback_auth` を使うときだけ） | `x-tl-digest.claude-fallback-token` | `claude_fallback_token` | `X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN` |
 
 ```sh
 security add-generic-password -U -s x-tl-digest.x-cookies -a "$USER" \
@@ -120,6 +121,8 @@ export X_TL_DIGEST_MAIL_URL='https://script.google.com/macros/s/.../exec'
 export X_TL_DIGEST_MAIL_TOKEN='...'
 # Web 版にも載せるときだけ
 export X_TL_DIGEST_WEB_TOKEN='...'
+# [summary] fallback_auth を使うときだけ
+export X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN='...'
 # 取得と送信を別の台で動かすときだけ
 export X_TL_DIGEST_STATE_TOKEN='...'
 export X_TL_DIGEST_CF_AI_TOKEN='...'   # --state remote の台だけ
@@ -169,6 +172,24 @@ macOS 以外では、token を `X_TL_DIGEST_WEB_TOKEN` に入れる（[「Keycha
 次の送信の回は、保存した号を古い順に再送し、載せられた号のファイルを消す。400 か 413 を返された号は、送り直しても通らない。この号は `<id>.json.rejected` に名前を変え、次の号へ進む。401、403、404 と一時的なエラーのときは再送をそこで止め、ファイルを残す。取得だけの回は再送しない。
 
 `--dry-run` は POST も token の読み出しもしない。`--issue-preview <パス>` を付けると、載せるはずの号の JSON をそのパスに書き出す。
+
+### 利用上限に当たったときの予備の認証
+
+`claude` にログインしているアカウントが利用上限に当たると、要約が失敗し、その回の号は出ない。別のアカウントがあれば、`digest.py` はそのアカウントで1回だけ続けられる。設定しなければ、動きは変わらない。
+
+1. `claude setup-token` を実行し、ブラウザで予備のアカウントを選んで許可する。1年使える token が表示される。
+2. token を Keychain に入れる。下のコマンドは値を後から聞くので、シェルの履歴に残らない。macOS 以外では `X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN` に入れる。
+3. `config.toml` の `[summary]` に `fallback_auth = true` を書く。
+
+```sh
+security add-generic-password -U -s x-tl-digest.claude-fallback-token -a "$USER" -w
+```
+
+- 予備に移るのは、`claude -p` が利用上限で止まったときだけである。認証切れ、過負荷、一時的な 429、時間切れ、返事の形の誤りでは、今までどおりその回を失敗にする。
+- token は環境変数 `CLAUDE_CODE_OAUTH_TOKEN` で `claude` に渡す。その呼び出しの環境からは `ANTHROPIC_API_KEY` を外すので、API キーには課金されない。
+- 上限に当たった認証は `data/claude_limits.json` に記録し、リセット時刻まで呼ばない。リセット時刻を読めないときは、6時間後に試し直す。ログインするアカウントを替えたときは、このファイルを消すとすぐに新しいログインを使う。
+- 両方が上限の間は `claude` を呼ばず、それぞれがいつ戻るかを Discord の警告に書く。
+- 予備で要約したことはログに残る。号の内容と見た目は変わらない。
 
 ## 調整
 

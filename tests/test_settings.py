@@ -146,6 +146,7 @@ def test_read_secret_uses_environment_variables_without_keychain(no_keychain, mo
         "web_token": "X_TL_DIGEST_WEB_TOKEN",
         "state_token": "X_TL_DIGEST_STATE_TOKEN",
         "cf_ai_token": "X_TL_DIGEST_CF_AI_TOKEN",
+        "claude_fallback_token": "X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN",
     }
     assert digest.SECRET_ENV == names, "README に書いた環境変数の名前と同じ"
     for secret, var in names.items():
@@ -237,6 +238,7 @@ def test_default_keychain_service_names_are_unchanged():
         "web_token": "x-tl-digest.news-token",
         "state_token": "x-tl-digest.state-token",
         "cf_ai_token": "x-tl-digest.cf-ai-token",
+        "claude_fallback_token": "x-tl-digest.claude-fallback-token",
     }
 
 

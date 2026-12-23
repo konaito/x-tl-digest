@@ -44,6 +44,7 @@ MAIL_TOKEN_SERVICE = "claudecode-mail-proxy.token"
 WEB_TOKEN_SERVICE = "x-tl-digest.news-token"
 STATE_TOKEN_SERVICE = "x-tl-digest.state-token"
 CF_AI_TOKEN_SERVICE = "x-tl-digest.cf-ai-token"
+CLAUDE_FALLBACK_TOKEN_SERVICE = "x-tl-digest.claude-fallback-token"
 
 DEFAULT_KEYCHAIN_SERVICES = {
     "x_cookies": COOKIE_SERVICE,
@@ -53,6 +54,7 @@ DEFAULT_KEYCHAIN_SERVICES = {
     "web_token": WEB_TOKEN_SERVICE,
     "state_token": STATE_TOKEN_SERVICE,
     "cf_ai_token": CF_AI_TOKEN_SERVICE,
+    "claude_fallback_token": CLAUDE_FALLBACK_TOKEN_SERVICE,
 }
 SECRET_ENV = {
     "x_cookies": "X_TL_DIGEST_X_COOKIES",
@@ -62,6 +64,7 @@ SECRET_ENV = {
     "web_token": "X_TL_DIGEST_WEB_TOKEN",
     "state_token": "X_TL_DIGEST_STATE_TOKEN",
     "cf_ai_token": "X_TL_DIGEST_CF_AI_TOKEN",
+    "claude_fallback_token": "X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN",
 }
 # config.toml が無い台（Yonabe の送信の回）は、config.toml の全文をこの環境変数で受ける。
 CONFIG_ENV = "X_TL_DIGEST_CONFIG"
@@ -111,6 +114,10 @@ TEXT = {
         "abandoned": "[警告] 前の送信の回（{time} に開始）が60分を過ぎても終わらなかったので打ち切った。その回が使った投稿は送り直さない",
         "last_fetch": "最後に取得できたのは{time}",
         "no_fetch": "取得できた回が受け口に無い",
+        "limit_reached": "利用上限に当たった。いつもの認証: {login}。予備の認証: {fallback}",
+        "limit_until": "{time} に戻る",
+        "limit_unknown": "リセット時刻は読めず、{time} より後に試し直す",
+        "limit_other": "失敗した（{reason}）",
     },
     "en": {
         "title": "Tech trends on your X timeline",
@@ -136,6 +143,10 @@ TEXT = {
         "abandoned": "[Warning] The previous send run (started {time}) did not finish within 60 minutes and was abandoned. Posts it used will not be sent again",
         "last_fetch": "The last successful fetch was at {time}",
         "no_fetch": "No successful fetch has reached the state API",
+        "limit_reached": "Usage limit reached. Usual login: {login}. Fallback login: {fallback}",
+        "limit_until": "back at {time}",
+        "limit_unknown": "reset time unreadable, will try again after {time}",
+        "limit_other": "failed ({reason})",
     },
 }
 
@@ -831,6 +842,159 @@ def build_prompt(candidates: list[sqlite3.Row], summary_cfg: dict, known_keyword
     )
 
 
+CLAUDE_LIMIT_TEXT = re.compile(r"You've hit your [^·\n]*limit")
+CLAUDE_RESET_TEXT = re.compile(
+    r"resets (?:(?P<month>[A-Z][a-z]{2}) (?P<day>\d{1,2}) at )?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?(?P<half>am|pm) \((?P<tz>[^)]+)\)"
+)
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+CLAUDE_LIMIT_RETRY = timedelta(hours=6)
+CLAUDE_LIMIT_MAX = timedelta(days=8)
+# リセットの直後に出た上限の文を、翌日や翌年の時刻と読まないための幅。
+CLAUDE_RESET_GRACE = timedelta(minutes=10)
+# CLAUDE_CODE_OAUTH_TOKEN より先に使われる認証（https://code.claude.com/docs/en/authentication の Authentication precedence）。
+CLAUDE_AUTH_ENV_BEFORE_TOKEN = {
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+}
+
+
+class ClaudeUsageLimit(RuntimeError):
+    """claude -p が、使った認証の利用上限で終わった。text は claude の出した上限の文。"""
+
+    def __init__(self, message: str, text: str):
+        super().__init__(message)
+        self.text = text
+
+
+def usage_limit_text(proc: subprocess.CompletedProcess) -> str | None:
+    """利用上限で終わった claude -p なら、その文を返す。混雑による 429 や過負荷は利用上限に数えない。"""
+    try:
+        result = json.loads(proc.stdout)
+    except ValueError:
+        result = None
+    if isinstance(result, dict):
+        text = str(result.get("result") or "")
+        limited = result.get("api_error") == "usage_limit_reached" or CLAUDE_LIMIT_TEXT.search(text)
+        return text if limited and (proc.returncode != 0 or result.get("is_error")) else None
+    text = f"{proc.stderr}\n{proc.stdout}"
+    return text if proc.returncode != 0 and CLAUDE_LIMIT_TEXT.search(text) else None
+
+
+def parse_reset_time(text: str, now: datetime) -> datetime | None:
+    """上限の文のリセット時刻を返す。読めないときと、8日より先か過ぎた日付になるときは None を返す。"""
+    m = CLAUDE_RESET_TEXT.search(text)
+    if not m or not 1 <= int(m["hour"]) <= 12:
+        return None
+    try:
+        local = now.astimezone(ZoneInfo(m["tz"]))
+        at = local.replace(hour=int(m["hour"]) % 12 + (12 if m["half"] == "pm" else 0),
+                           minute=int(m["minute"] or 0), second=0, microsecond=0)
+        if m["month"]:
+            at = at.replace(month=MONTHS.index(m["month"]) + 1, day=int(m["day"]))
+            if at < now - CLAUDE_RESET_GRACE:
+                at = at.replace(year=at.year + 1)
+        elif at < now - CLAUDE_RESET_GRACE:
+            at += timedelta(days=1)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    return at if at <= now + CLAUDE_LIMIT_MAX else None
+
+
+def claude_limits_path() -> Path:
+    return DB_PATH.parent / "claude_limits.json"
+
+
+def read_claude_limits() -> dict[str, dict]:
+    """上限に当たった認証ごとの、呼ばずに待つ期限。読めない記録は無いものとして扱い、claude を呼ぶ。"""
+    path = claude_limits_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+        limits = {name: {"until": datetime.fromisoformat(v["until"]), "known": bool(v.get("known"))}
+                  for name, v in data.items()}
+        if any(v["until"].tzinfo is None for v in limits.values()):
+            raise ValueError("時刻帯が無い")
+        return limits
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        log(f"{path.name} を読めないので、利用上限の記録なしで続ける: {one_line(str(e), 120)}")
+        return {}
+
+
+def write_claude_limits(limits: dict[str, dict]) -> None:
+    path = claude_limits_path()
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({k: {**v, "until": v["until"].isoformat()} for k, v in limits.items()}))
+    tmp.replace(path)
+
+
+def run_claude(cmd: list[str], prompt: str, token: str | None = None) -> dict:
+    """claude -p を1回呼ぶ。token があれば、ログイン中の認証の代わりにそれを使う。"""
+    options = {}
+    if token is not None:
+        kept = {k: v for k, v in os.environ.items() if k not in CLAUDE_AUTH_ENV_BEFORE_TOKEN}
+        options["env"] = kept | {"CLAUDE_CODE_OAUTH_TOKEN": token}
+    proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=900, cwd=ROOT, **options)
+    limit_text = usage_limit_text(proc)
+    if proc.returncode != 0:
+        message = f"claude -p が終了コード {proc.returncode}: {(proc.stderr or proc.stdout)[-400:]}"
+        raise ClaudeUsageLimit(message, limit_text) if limit_text is not None else RuntimeError(message)
+    result = json.loads(proc.stdout)
+    if result.get("is_error") or not result.get("structured_output"):
+        message = f"claude -p がエラーを返した: {str(result.get('result'))[:400]}"
+        raise ClaudeUsageLimit(message, limit_text) if limit_text is not None else RuntimeError(message)
+    return result
+
+
+def read_fallback_token() -> str:
+    token = read_secret("claude_fallback_token")
+    if not token:
+        raise RuntimeError("予備の認証が空")
+    return token
+
+
+def run_claude_with_fallback(cmd: list[str], prompt: str) -> dict:
+    """いつもの認証が利用上限のときだけ、予備の認証で1回続ける。上限の間の認証は呼ばない。"""
+    limits = read_claude_limits()
+
+    def attempt(name: str, label: str, token: str | None) -> dict | None:
+        try:
+            return run_claude(cmd, prompt, token)
+        except ClaudeUsageLimit as e:
+            now = datetime.now(timezone.utc)
+            until = parse_reset_time(e.text, now)
+            limits[name] = {"until": until or now + CLAUDE_LIMIT_RETRY, "known": until is not None}
+            write_claude_limits(limits)
+            log(f"{label}が利用上限に当たった（{describe(name)}）: {one_line(e.text, 200)}")
+            return None
+
+    def limited(name: str) -> bool:
+        return name in limits and datetime.now(timezone.utc) < limits[name]["until"]
+
+    def describe(name: str) -> str:
+        entry = limits[name]
+        return tr("limit_until" if entry["known"] else "limit_unknown", time=show_time(entry["until"].isoformat()))
+
+    if limited("login"):
+        log(f"いつもの認証は利用上限の間なので呼ばない（{describe('login')}）")
+    elif result := attempt("login", "いつもの認証", None):
+        return result
+    if limited("fallback"):
+        log(f"予備の認証も利用上限の間なので呼ばない（{describe('fallback')}）")
+    else:
+        try:
+            result = attempt("fallback", "予備の認証", read_fallback_token())
+        except Exception as e:
+            reason = tr("limit_other", reason=one_line(str(e), 100))
+            raise RuntimeError(tr("limit_reached", login=describe("login"), fallback=reason)) from e
+        if result:
+            log("予備の認証で要約した")
+            return result
+    raise RuntimeError(tr("limit_reached", login=describe("login"), fallback=describe("fallback")))
+
+
 def summarize(candidates: list[sqlite3.Row], summary_cfg: dict, known_keywords: list[str] | None = None) -> list[dict]:
     """known_keywords が None なら keywords を作らせない。[web] の無い config の指示文を変えないため（#6 の golden）。"""
     prompt = build_prompt(candidates, summary_cfg, known_keywords)
@@ -846,12 +1010,7 @@ def summarize(candidates: list[sqlite3.Row], summary_cfg: dict, known_keywords: 
     ]
     if summary_cfg["model"]:
         cmd += ["--model", summary_cfg["model"]]
-    proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=900, cwd=ROOT)
-    if proc.returncode != 0:
-        raise RuntimeError(f"claude -p が終了コード {proc.returncode}: {(proc.stderr or proc.stdout)[-400:]}")
-    result = json.loads(proc.stdout)
-    if result.get("is_error") or not result.get("structured_output"):
-        raise RuntimeError(f"claude -p がエラーを返した: {str(result.get('result'))[:400]}")
+    result = (run_claude_with_fallback if summary_cfg.get("fallback_auth") else run_claude)(cmd, prompt)
 
     # リンクと投稿者は必ず DB の値から作るので、入力にない id や URL はここで捨てる。
     ids = {r["id"] for r in candidates}

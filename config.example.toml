@@ -20,6 +20,7 @@ mail_token = "claudecode-mail-proxy.token"
 web_token = "x-tl-digest.news-token"
 state_token = "x-tl-digest.state-token"
 cf_ai_token = "x-tl-digest.cf-ai-token"
+claude_fallback_token = "x-tl-digest.claude-fallback-token"
 
 [fetch]
 # おすすめTLを何ページ取るか。1ページはおよそ20件。取得だけの回も送信の回も、1回にこのページ数を取る。
@@ -65,6 +66,8 @@ criteria = [
 [summary]
 # 空なら claude の既定モデルを使う。
 model = ""
+# true にすると、要約がログイン中のアカウントの利用上限で落ちたとき、予備の認証で1回だけ続ける（README の「利用上限に当たったときの予備の認証」）。
+# fallback_auth = true
 # 1回の送信で要約に渡す投稿の上限。しきい値を通った投稿がこれより多ければ、重要度の高い順にこの件数まで渡す。
 # 渡さなかった分も次号には持ち越さない。
 max_candidates = 100
