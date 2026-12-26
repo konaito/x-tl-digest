@@ -344,7 +344,13 @@ bunx void secret put NEWS_API_TOKEN
 
 When fetching and sending run on different machines, also set the state API token (`bunx void secret put STATE_API_TOKEN`), with a value different from `NEWS_API_TOKEN`. Without `STATE_API_TOKEN`, every `/api/state` route returns 401.
 
-Commit the new `web/void.lock.json`. After that, `.github/workflows/void-deploy.yml` deploys on every push to `main` that changes `web/`. It needs the repository secret `CLOUDFLARE_API_TOKEN`.
+Commit the new `web/void.lock.json`. After that, deploys run on [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/). Connect the repository under the Worker's Settings → Builds and set it up as follows. The author's copy deploys this way on every push to `main` that changes `web/`.
+
+- Set the production branch to `main`, the root directory to `web`, and the build watch path to `web/*`. Turn preview builds off
+- The build command is `bun install --frozen-lockfile && bunx tsc --noEmit && bun test tests`
+- The deploy command is `bash scripts/deploy-workers-builds.sh`. The author's copy puts `CLOUDFLARE_WORKERS_SUBDOMAIN=<workers.dev subdomain>` in front of it. Void does not use that value while `workers_dev` is false
+- The script ([web/scripts/deploy-workers-builds.sh](web/scripts/deploy-workers-builds.sh)) runs only in a Workers Builds build of `main`
+- Authentication uses the API token registered with Workers Builds. Its value is not in the repository
 
 ### New issue notifications
 

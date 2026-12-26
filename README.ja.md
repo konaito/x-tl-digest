@@ -342,7 +342,13 @@ bunx void secret put NEWS_API_TOKEN
 
 取得と送信を別の台で動かすときは、状態の受け口の token も入れる（`bunx void secret put STATE_API_TOKEN`）。`NEWS_API_TOKEN` とは別の値にする。`STATE_API_TOKEN` が無い間、`/api/state` の口は全部 401 を返す。
 
-新しくできた `web/void.lock.json` をコミットすると、以後は `web/` を変えた `main` への push ごとに `.github/workflows/void-deploy.yml` がデプロイする。この workflow には、repo の secret の `CLOUDFLARE_API_TOKEN` が要る。
+新しくできた `web/void.lock.json` をコミットする。以後のデプロイは [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) で行う。Worker の Settings → Builds で repo をつなぎ、次のように設定する。作者の分は、`web/` を変えた `main` への push ごとにこの形でデプロイしている。
+
+- 本番のブランチは `main`、ルートは `web`、監視するパスは `web/*` にする。プレビュービルドは無効にする
+- ビルドコマンドは `bun install --frozen-lockfile && bunx tsc --noEmit && bun test tests`
+- デプロイコマンドは `bash scripts/deploy-workers-builds.sh`。作者の分は、先頭に `CLOUDFLARE_WORKERS_SUBDOMAIN=<workers.dev のサブドメイン>` を付けている。`workers_dev` が false の間、Void はこの値を使わない
+- スクリプト（[web/scripts/deploy-workers-builds.sh](web/scripts/deploy-workers-builds.sh)）は、Workers Builds の `main` のビルドでだけ動く
+- 認証には、Workers Builds に登録した API トークンを使う。値は repo に書かない
 
 ### 新しい号の通知
 
