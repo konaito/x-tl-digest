@@ -66,7 +66,7 @@ SECRET_ENV = {
     "cf_ai_token": "X_TL_DIGEST_CF_AI_TOKEN",
     "claude_fallback_token": "X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN",
 }
-# config.toml が無い台（Yonabe の送信の回）は、config.toml の全文をこの環境変数で受ける。
+# config.toml が無い台（action の送信の回）は、config.toml の全文をこの環境変数で受ける。
 CONFIG_ENV = "X_TL_DIGEST_CONFIG"
 
 LANGUAGE = "ja"
@@ -638,7 +638,7 @@ def clef_answers(data: dict) -> dict:
 
 
 def rest_clef_runner(clef_cfg: dict, token: str):
-    """cf ai run の代わりに Workers AI の REST で判定する関数を返す。cf の無い台（Yonabe）で使う。
+    """cf ai run の代わりに Workers AI の REST で判定する関数を返す。cf の無い台（action）で使う。
 
     認証や権限の誤りのような直らないエラーを1回受けたら、残りの行は呼ばずに失敗にする。
     """

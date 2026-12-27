@@ -8,7 +8,7 @@ web/ の使い捨ての写しを手元の D1 と vite で起動し、digest.py �
   4. 重ねて起きた送信の回（409 recent_send）
   5. 戻し（--state-rollback）
   6. 切り替えの基準の送信の回（--state-baseline）
-秘密は Keychain を使わず環境変数で渡し、設定は config.toml を置かず X_TL_DIGEST_CONFIG で渡す（Yonabe と同じ形）。
+秘密は Keychain を使わず環境変数で渡し、設定は config.toml を置かず X_TL_DIGEST_CONFIG で渡す（action と同じ形）。
 claude と security と cf はにせもので、security と cf は呼ばれたら記録して失敗する。
 
 使い方: uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run state-local

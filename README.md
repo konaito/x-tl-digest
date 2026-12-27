@@ -287,7 +287,7 @@ On the sending machine, run `digest.py --state remote`. This run does not touch 
 
 When the last collect run failed, or the last successful one is older than `[state] stale_hours` (3 by default), the Discord header shows a warning. `--dry-run` only reads the state API and writes neither the send run nor classifications. It reclassifies three classified posts from the state API with the REST API and logs the values and the time.
 
-The command and environment variables for running on [Yonabe](https://github.com/konaito/yonabe) as a fixed-command run are in [.yonabe/tasks.json](.yonabe/tasks.json). To switch from local send runs, stop the local send run, then run `uv run digest.py --state-baseline` once on the fetching machine. It makes your last local send run the baseline in the state API and marks the posts collected there so far as sent.
+The command and environment variables for running on [action](https://github.com/konaito/yonabe) as a fixed-command run are in [.action/tasks.json](.action/tasks.json). To switch from local send runs, stop the local send run, then run `uv run digest.py --state-baseline` once on the fetching machine. It makes your last local send run the baseline in the state API and marks the posts collected there so far as sent.
 
 To switch back to local send runs, stop the send runs on the other machine, then run `uv run digest.py --state-rollback` once on the fetching machine. It marks the posts the other machine sent as sent locally, copies the state API's classifications to local unclassified posts, and moves unsent emails and issues to `data/`. Then start the local send runs again.
 

@@ -695,11 +695,11 @@ def test_new_secrets_read_from_the_environment_without_keychain(monkeypatch):
     assert digest.read_secret("cf_ai_token") == "c"
 
 
-# --- .yonabe/tasks.json（#16 のつなぎ目の A） ---
+# --- .action/tasks.json（#16 のつなぎ目の A） ---
 
 
-def test_yonabe_tasks_match_the_agreed_shape():
-    tasks = json.loads((REPO / ".yonabe" / "tasks.json").read_text())
+def test_action_tasks_match_the_agreed_shape():
+    tasks = json.loads((REPO / ".action" / "tasks.json").read_text())
 
     assert set(tasks) == {"tasks"}
     assert set(tasks["tasks"]) == {"send", "send-dry-run"}
