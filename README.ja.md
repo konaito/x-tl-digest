@@ -285,7 +285,7 @@ X の取得を手元の Mac に残し、判定、要約、送信を別の台（�
 
 最後の取得の回が失敗していたときと、最後に取得できた回が `[state] stale_hours`（既定3時間）より前のときは、Discord のヘッダに警告を出す。`--dry-run` は受け口を読むだけで、送信の回も判定の値も書かない。受け口の判定済みの3件を REST で判定し直し、値と時間をログに出す。
 
-[action](https://github.com/konaito/yonabe) の決まった命令の run で動かすときの命令と環境変数は、[.action/tasks.json](.action/tasks.json) にある。手元の送信の回から切り替えるときは、手元の送信の回を止めた後に、取得の台で `uv run digest.py --state-baseline` を1回動かす。手元の最後の送信の回を受け口の基準にし、それまでに受け口にたまった投稿を送った扱いにする。
+[action](https://github.com/konaito/action) の決まった命令の run で動かすときの命令と環境変数は、[.action/tasks.json](.action/tasks.json) にある。手元の送信の回から切り替えるときは、手元の送信の回を止めた後に、取得の台で `uv run digest.py --state-baseline` を1回動かす。手元の最後の送信の回を受け口の基準にし、それまでに受け口にたまった投稿を送った扱いにする。
 
 手元の送信の回へ戻すときは、別の台の送信の回を止めた後に、取得の台で `uv run digest.py --state-rollback` を1回動かす。受け口の側が送った投稿に手元で送った印を付け、受け口の判定の値を手元の判定前の投稿に写し、未送信のメールと号を `data/` に移す。そのうえで手元の送信の回を動かし始める。
 
