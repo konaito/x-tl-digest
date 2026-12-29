@@ -57,6 +57,8 @@ With the default `language = "ja"`, the same line reads:
 取得 6回・512件（新規 401件）→ 判定通過 48件 → 7トピック
 ```
 
+When you collect on a laptop you carry around and send from another machine, the times and behavior differ. See [Collecting on a laptop](#collecting-on-a-laptop).
+
 More fetches mean more posts for Clef to classify, at roughly the same rate. Choose the number of collect runs with your Workers AI usage in mind.
 
 ### When something fails
@@ -234,6 +236,7 @@ uv run digest.py --dry-run --email-preview mail.html   # also write the email HT
 uv run digest.py --no-fetch   # skip fetching; use only what is already in the DB
 uv run digest.py --collect    # collect run: fetch and classify only, send nothing
 uv run digest.py --collect --no-classify   # collect run without classifying (fetching and sending on different machines)
+uv run digest.py --collect --min-interval 30 --wait-network 180   # collect run with a minimum interval and a network wait
 uv run digest.py --state remote            # send run that reads from the state API (fetching and sending on different machines)
 uv run digest.py --state remote --dry-run  # read the state API only; write nothing and send nothing
 ```
@@ -273,7 +276,7 @@ Both jobs log to `logs/digest.log`. Per-run counts and Discord message IDs are r
 
 ## Fetching and sending on different machines
 
-You can keep fetching X on your own Mac and run classification, summaries and sending on another machine, such as a container. The two machines hand rows over through the state API (`/api/state`) on the web archive's Worker. Its shape is in [web/STATE_API.md](web/STATE_API.md). Without a `[state]` section in `config.toml`, `digest.py` does not use the state API and works as described above.
+You can keep fetching X on your own Mac, which may be a laptop you carry around, and run classification, summaries and sending on another machine, such as a container. The two machines hand rows over through the state API (`/api/state`) on the web archive's Worker. Its shape, and how to create the dedicated D1 database that holds the state, are in [web/STATE_API.md](web/STATE_API.md). Without a `[state]` section in `config.toml`, `digest.py` does not use the state API and works as described above.
 
 On the fetching machine, write `endpoint` and `source` under `[state]` in `config.toml`, and put the state API token in the Keychain item `x-tl-digest.state-token`. At the end of each collect run, `digest.py` sends the posts and the run result that have not reached the state API yet. It sends only posts fetched within `lookback_hours`, and skips posts that a send run has already used. If the state API cannot be reached, the collect run does not fail, and the next collect run sends again. With `--no-classify`, collect runs do not classify.
 
@@ -285,11 +288,41 @@ On the sending machine, run `digest.py --state remote`. This run does not touch 
 4. From here it goes through the same selection, summary and sending as a local send run. Just before posting to Discord, it marks the posts as sent in the state API. If posting to Discord fails, it unmarks them
 5. Emails and issues that could not be delivered are kept in the state API instead of `data/`
 
+Only posts that reached the state API after the previous send run (`posted` or `skipped`) started are candidates, so older posts never fill an issue. With an older state API that does not return this time, every unsent post is a candidate and one line is logged.
+
+When there are no new posts, no post passes the classifier, or there is no trend to report, no issue, email or web page goes out. Discord gets a single line saying that nothing was published, including any fetch failure or stale-fetch warning. The run ends as `skipped` with exit code 0. A run with no new posts calls neither Clef nor `claude`. Unsent emails and issues from earlier runs are still resent. The run still fails when every classification fails, the state API cannot be reached, or `claude` fails.
+
+Anything that starts the run on time will do. With [observation](https://github.com/konaito/observation), a time Hook starts the action `send` task.
+
 When the last collect run failed, or the last successful one is older than `[state] stale_hours` (3 by default), the Discord header shows a warning. `--dry-run` only reads the state API and writes neither the send run nor classifications. It reclassifies three classified posts from the state API with the REST API and logs the values and the time.
 
-The command and environment variables for running on [action](https://github.com/konaito/action) as a fixed-command run are in [.action/tasks.json](.action/tasks.json). To switch from local send runs, stop the local send run, then run `uv run digest.py --state-baseline` once on the fetching machine. It makes your last local send run the baseline in the state API and marks the posts collected there so far as sent.
+The command and environment variables for running on [action](https://github.com/konaito/action) as a fixed-command run are in [.action/tasks.json](.action/tasks.json). To switch from local send runs, stop both local jobs, write `[state]`, then run `uv run digest.py --state-baseline` once on the fetching machine. It makes your last local send run the baseline in the state API and marks the posts collected there so far as sent, so run it before any collect run sends to the state API. The baseline run takes the start time of your last local send run, and a send run within 6 hours of that time does nothing.
 
-To switch back to local send runs, stop the send runs on the other machine, then run `uv run digest.py --state-rollback` once on the fetching machine. It marks the posts the other machine sent as sent locally, copies the state API's classifications to local unclassified posts, and moves unsent emails and issues to `data/`. Then start the local send runs again.
+To switch back to local send runs, stop the send runs on the other machine, then run `uv run digest.py --state-rollback` once on the fetching machine. It marks the posts the other machine sent as sent locally, copies the state API's classifications to local unclassified posts, and moves unsent emails and issues to `data/`. Then start the local send runs again (on macOS, remove `[state]` and run `./install-launchd.sh`).
+
+### Collecting on a laptop
+
+A laptop you carry around is not always awake at a fixed time. Write `[state]` in `config.toml`, then register it like this.
+
+```sh
+./install-launchd.sh --laptop
+```
+
+This removes the local send job and registers `launchd/x-tl-digest-laptop-collect.plist` as the collect job. Without `[state]` it fails and changes nothing. Run `./install-launchd.sh` with no argument to go back to the two default jobs.
+
+| Starts | Why |
+|---|---|
+| Every hour on the hour | Fetch every hour while awake |
+| 9:50 and 19:50 | Fetch just before the 10:00 and 20:00 sends |
+| When registered and at login (`RunAtLoad`) | `man launchd.plist` promises a later start only for times missed during sleep, and says nothing about power-off |
+
+For times that pass during sleep, launchd starts the job once on wake (see `StartCalendarInterval` in `man launchd.plist`). The times follow the Mac's time zone.
+
+The run takes these arguments.
+
+- `--no-classify`: the send run classifies, so this Mac does not need `cf`
+- `--min-interval 30`: do not fetch from X until 30 minutes have passed since the last successful fetch. The first fetch between 9:45 and 10:00 and between 19:45 and 20:00 (in `timezone`) happens regardless. A run that skips fetching still sends what the state API has not received
+- `--wait-network 180`: right after waking, wait up to 180 seconds for the network
 
 ## Running on Linux with cron
 

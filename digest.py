@@ -2,8 +2,9 @@
 
 launchd（Linux では cron）から2種類の回を起動する想定。設定は config.toml（config.example.toml を写して作る）。
 
-- 取得だけの回（--collect）: 2時間おき。TL を取得して Clef で判定し、DB にためる。要約も送信もしない。
+- 取得だけの回（--collect）: TL を取得して Clef で判定し、DB にためる。要約も送信もしない。
 - 送信の回（フラグなし）: 10:00 と 20:00。自分でも取得と判定を行い、前回の送信の回より後にたまった分を要約して送る。
+- 受け口を使う送信の回（--state remote）: 取得をせず、受け口の行を判定、要約して送る。新しい投稿が無ければ送らない。
 """
 
 import argparse
@@ -14,6 +15,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -114,6 +116,9 @@ TEXT = {
         "abandoned": "[警告] 前の送信の回（{time} に開始）が60分を過ぎても終わらなかったので打ち切った。その回が使った投稿は送り直さない",
         "last_fetch": "最後に取得できたのは{time}",
         "no_fetch": "取得できた回が受け口に無い",
+        "not_published_no_new": "前の送信の回より後の新しい投稿が無いので、今回は出さなかった",
+        "not_published_none_passed": "判定を通った投稿が無いので、今回は出さなかった",
+        "not_published_no_trends": "まとめるトレンドが無いので、今回は出さなかった",
         "limit_reached": "利用上限に当たった。いつもの認証: {login}。予備の認証: {fallback}",
         "limit_until": "{time} に戻る",
         "limit_unknown": "リセット時刻は読めず、{time} より後に試し直す",
@@ -143,6 +148,9 @@ TEXT = {
         "abandoned": "[Warning] The previous send run (started {time}) did not finish within 60 minutes and was abandoned. Posts it used will not be sent again",
         "last_fetch": "The last successful fetch was at {time}",
         "no_fetch": "No successful fetch has reached the state API",
+        "not_published_no_new": "Nothing was published: no new posts since the previous send",
+        "not_published_none_passed": "Nothing was published: no post passed the classifier",
+        "not_published_no_trends": "Nothing was published: no trend to report",
         "limit_reached": "Usage limit reached. Usual login: {login}. Fallback login: {fallback}",
         "limit_until": "back at {time}",
         "limit_unknown": "reset time unreadable, will try again after {time}",
@@ -181,6 +189,10 @@ LOCK_POLL_SEC = 5
 COLLECT_FAIL_WARN_AT = 3
 # TL の取得がこの秒数で終わらなければ失敗にする。止まった取得がロックを持ち続けると、送信の回が動けなくなるため。
 FETCH_TIMEOUT_SEC = 300
+# 送信の回の直前の取得の枠（TZ の時刻）。この枠でまだ取っていなければ、--min-interval にかかわらず取る。
+PRE_SEND_WINDOWS = ((9, 45), (10, 0)), ((19, 45), (20, 0))
+NETWORK_PROBE = ("x.com", 443)
+NETWORK_POLL_SEC = 10
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tweets (
@@ -715,6 +727,46 @@ def consume(db: sqlite3.Connection, run_id: int, passed: list[sqlite3.Row]) -> N
     max_candidates で切られて要約に渡らなかった分も含める。次号に持ち越さない。
     """
     db.executemany("UPDATE tweets SET digest_run = ? WHERE id = ?", [(run_id, r["id"]) for r in passed])
+
+
+# --- 取得の歯止め ---
+
+
+def pre_send_window_start(now: datetime) -> datetime | None:
+    for start, end in PRE_SEND_WINDOWS:
+        if start <= (now.hour, now.minute) < end:
+            return now.replace(hour=start[0], minute=start[1], second=0, microsecond=0)
+    return None
+
+
+def fetch_is_due(last: datetime | None, now: datetime, min_interval: timedelta) -> bool:
+    if last is None or now - last >= min_interval:
+        return True
+    window = pre_send_window_start(now)
+    return window is not None and last < window
+
+
+def last_fetched_at(db: sqlite3.Connection) -> datetime | None:
+    value = db.execute("SELECT MAX(started_at) FROM runs WHERE fetched > 0").fetchone()[0]
+    return datetime.fromisoformat(value) if value else None
+
+
+def network_reachable() -> bool:
+    try:
+        with socket.create_connection(NETWORK_PROBE, timeout=5):
+            return True
+    except OSError:
+        return False
+
+
+def wait_for_network(wait_sec: float) -> None:
+    """スリープから起きた直後は、ネットがつながる前に launchd が起動することがある。"""
+    deadline = time.monotonic() + wait_sec
+    while not network_reachable():
+        if time.monotonic() >= deadline:
+            log(f"{wait_sec:g} 秒待ってもネットにつながらないので、そのまま取得を試す")
+            return
+        time.sleep(NETWORK_POLL_SEC)
 
 
 # --- runs テーブルの集計 ---
@@ -1601,7 +1653,7 @@ DEFAULT_STATE_SOURCE = "collect"
 DEFAULT_STALE_HOURS = 3
 STATE_TWEET_KEYS = (
     "id", "author", "author_name", "text", "quoted_text", "lang", "created_at", "likes", "retweets", "views",
-    "urls", "fetched_at", "p_tech", "p_worth", "importance", "classified_at",
+    "urls", "images", "fetched_at", "p_tech", "p_worth", "importance", "classified_at",
 )
 
 
@@ -1669,6 +1721,7 @@ def parse_errors(text: str | None) -> list[dict]:
 def state_tweet(row) -> dict:
     out = {key: row[key] for key in STATE_TWEET_KEYS}
     out["urls"] = json.loads(row["urls"]) if row["urls"] else []
+    out["images"] = stored_images(row["images"])
     return out
 
 
@@ -1692,7 +1745,7 @@ def json_size(value) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode())
 
 
-def push_batches(tweets: list[dict], collect: dict) -> list[dict]:
+def push_batches(tweets: list[dict], collect: dict | None) -> list[dict]:
     """投稿を STATE_PUSH_MAX_ROWS 件と STATE_PUSH_MAX_BYTES バイトで束に分け、collect は最後の要求に付ける。"""
     batches, current, used = [], [], 16
     for tweet in tweets:
@@ -1702,7 +1755,10 @@ def push_batches(tweets: list[dict], collect: dict) -> list[dict]:
             current, used = [], 16
         current.append(tweet)
         used += size
-    if current and used + json_size(collect) + 16 <= STATE_PUSH_MAX_BYTES:
+    if collect is None:
+        if current:
+            batches.append({"tweets": current})
+    elif current and used + json_size(collect) + 16 <= STATE_PUSH_MAX_BYTES:
         batches.append({"tweets": current, "collect": collect})
     else:
         if current:
@@ -1711,9 +1767,10 @@ def push_batches(tweets: list[dict], collect: dict) -> list[dict]:
     return batches
 
 
-def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int) -> None:
+def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int | None) -> None:
     """取得の回の終わりに、まだ受け口に送っていない投稿と取得の回の結果を送る（C1）。
 
+    run_id が None の回は取得をしていないので、残っている分だけを送る。
     送れなくても取得の回の終了コードは変えない。次の取得の回が送り直す。送る範囲は lookback_hours 以内に限る。
     それより古い行は送信の回の候補にならず、[state] を足した直後に過去の行を全部送らないため。
     """
@@ -1724,7 +1781,7 @@ def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int) -> None:
             timespec="seconds")
         earlier = db.execute(
             """SELECT * FROM runs WHERE status IN ('collected', 'collect_failed') AND pushed_at IS NULL
-               AND id < ? AND started_at >= ? ORDER BY id LIMIT ?""",
+               AND id < COALESCE(?, id + 1) AND started_at >= ? ORDER BY id LIMIT ?""",
             (run_id, since, STATE_PUSH_MAX_RUNS),
         ).fetchall()
         for run in earlier:
@@ -1742,9 +1799,11 @@ def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int) -> None:
                ORDER BY fetched_at, id""",
             (since,),
         ).fetchall()
-        current = db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        collect = None
+        if run_id is not None:
+            collect = state_collect(db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone(), api.source)
         inserted = 0
-        for batch in push_batches([state_tweet(r) for r in rows], state_collect(current, api.source)):
+        for batch in push_batches([state_tweet(r) for r in rows], collect):
             result = api.call("POST", "/collects", batch)
             pushed_at = now_iso()
             db.executemany("UPDATE tweets SET pushed_at = ? WHERE id = ?",
@@ -1753,7 +1812,7 @@ def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int) -> None:
                 db.execute("UPDATE runs SET pushed_at = ? WHERE id = ?", (pushed_at, run_id))
             db.commit()
             inserted += result.get("tweets_inserted", 0)
-        log(f"受け口に送った: 投稿 {len(rows)}件（新しく入ったのは {inserted}件）、取得の回 {len(earlier) + 1}件")
+        log(f"受け口に送った: 投稿 {len(rows)}件（新しく入ったのは {inserted}件）、取得の回 {len(earlier) + (collect is not None)}件")
     except Exception as e:
         traceback.print_exc()
         log(f"受け口に送れなかった。次の取得の回が送り直す: {one_line(str(e), 200)}")
@@ -1854,13 +1913,28 @@ class RemoteState:
         self.input = self.api.call("GET", f"/send-input?lookback_hours={lookback}")
         return True
 
+    def keep_new_tweets(self) -> None:
+        """前の送信の回より後に受け口に入った行だけを残す。古い投稿で号を埋めないため。"""
+        tweets = self.input.get("tweets", [])
+        if "previous_send_started_at" not in self.input or any("received_at" not in t for t in tweets):
+            log("受け口が previous_send_started_at を返さないので、未送信の投稿を全部候補にする（古い受け口）")
+            return
+        boundary = self.input["previous_send_started_at"]
+        if boundary is None:
+            return
+        since = datetime.fromisoformat(boundary)
+        self.input["tweets"] = [t for t in tweets if datetime.fromisoformat(t["received_at"]) > since]
+
     def load(self, db: sqlite3.Connection) -> None:
+        received = len(self.input.get("tweets", []))
+        self.keep_new_tweets()
         tweets = self.input.get("tweets", [])
         collects = self.input.get("collects", [])
         db.executemany(
             f"""INSERT OR IGNORE INTO tweets ({", ".join(STATE_TWEET_KEYS)})
                 VALUES ({", ".join(":" + k for k in STATE_TWEET_KEYS)})""",
-            [{**t, "urls": json.dumps(t.get("urls") or [], ensure_ascii=False)} for t in tweets],
+            [{**t, "urls": json.dumps(t.get("urls") or [], ensure_ascii=False),
+              "images": json.dumps(t["images"]) if t.get("images") else None} for t in tweets],
         )
         for c in collects:
             error = format_errors([(e.get("stage", ""), e.get("reason", "")) for e in c.get("errors", [])])
@@ -1871,9 +1945,9 @@ class RemoteState:
                  error or None),
             )
         db.commit()
-        log(f"受け口から読んだ: 投稿 {len(tweets)}件、取得の回 {len(collects)}件、"
+        log(f"受け口から読んだ: 投稿 {received}件（今回の候補にする範囲は {len(tweets)}件）、取得の回 {len(collects)}件、"
             f"未送信の控え {len(self.input.get('pending', []))}件")
-        if len(tweets) >= STATE_INPUT_MAX_TWEETS:
+        if received >= STATE_INPUT_MAX_TWEETS:
             log(f"受け口が返す投稿の上限（{STATE_INPUT_MAX_TWEETS}件）に届いた。これより古い行は今回の候補にならない")
 
     def collect_errors(self) -> list[tuple[str, str]]:
@@ -1920,7 +1994,7 @@ class RemoteState:
             log(f"判定の値を受け口に書き戻した: {updated}件")
         except Exception as e:
             traceback.print_exc()
-            log(f"判定の値を受け口に書き戻せなかった。次の送信の回が判定し直す: {one_line(str(e), 200)}")
+            log(f"判定の値を受け口に書き戻せなかった: {one_line(str(e), 200)}")
 
     def compare_clef(self, clef_cfg: dict) -> None:
         """--dry-run で、受け口の判定済みの3件を REST で判定し直し、値と時間を比べる（#16 の段1）。"""
@@ -2087,6 +2161,11 @@ def main() -> None:
                         help="--dry-run で [web] が有効なとき、Web版に送る号の JSON をこのパスに書き出す")
     parser.add_argument("--no-classify", action="store_true",
                         help="--collect で判定をしない。判定は受け口を使う送信の回（--state remote）が行う")
+    parser.add_argument("--min-interval", type=int, metavar="MIN",
+                        help="--collect で、最後に取得できてから MIN 分たつまで取得しない。9:45〜10:00 と 19:45〜20:00 の"
+                             "最初の取得は飛ばさない")
+    parser.add_argument("--wait-network", type=int, metavar="SEC",
+                        help="--collect で、取得の前にネットにつながるまで最大 SEC 秒待つ")
     parser.add_argument("--state", choices=("local", "remote"), default="local",
                         help="remote: 取得をせず、[state] の受け口から行を読んで判定、要約、送信をする")
     parser.add_argument("--state-baseline", action="store_true",
@@ -2098,6 +2177,8 @@ def main() -> None:
         parser.error("--collect は --dry-run、--no-summary、--email-preview、--issue-preview と一緒に使えない")
     if args.no_classify and not args.collect:
         parser.error("--no-classify は --collect と一緒に使う")
+    if (args.min_interval is not None or args.wait_network is not None) and not args.collect:
+        parser.error("--min-interval と --wait-network は --collect と一緒に使う")
     if args.state == "remote" and (args.collect or args.no_summary):
         parser.error("--state remote は --collect、--no-summary と一緒に使えない")
     one_shot = args.state_baseline or args.state_rollback
@@ -2180,6 +2261,15 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
             resend_pending_issues(web_cfg, StateWebPending(remote) if remote else None)
         except Exception:
             traceback.print_exc()
+    if args.min_interval is not None and not args.no_fetch:
+        last = last_fetched_at(db)
+        if not fetch_is_due(last, datetime.now(TZ), timedelta(minutes=args.min_interval)):
+            log(f"最後の取得（{show_time(last.isoformat())}）から {args.min_interval} 分たっていないので、取得しない")
+            if "state" in cfg:
+                push_to_state(db, cfg, None)
+            return
+    if args.wait_network is not None and not args.no_fetch:
+        wait_for_network(args.wait_network)
     run_id = db.execute("INSERT INTO runs (started_at, status) VALUES (?, 'running')", (now_iso(),)).lastrowid
     db.commit()
     stats = {"fetched": 0, "inserted": 0, "classified": 0, "passed": 0, "trends": 0}
@@ -2215,9 +2305,19 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         sys.exit(1)
 
     errors: list[tuple[Stage, str]] = remote.collect_errors() if remote else []
+
+    def skip_remote(reason: str) -> None:
+        """受け口を使う送信の回が号を出さずに終える。Discord には理由と警告を1行だけ送る。"""
+        line = warning_line(errors, [*notices])
+        line = tr(reason) + (f" / {line}" if line else "")
+        log(line)
+        finish("dry_run" if args.dry_run else "skipped", error=format_errors(errors) or None)
+        warn(line)
+
     stage = Stage.FETCH_AND_CLASSIFY
     try:
-        errors += fetch_and_classify(db, cfg, args, stats, remote)
+        own_errors = fetch_and_classify(db, cfg, args, stats, remote)
+        errors += own_errors
         if remote and args.dry_run:
             remote.compare_clef(cfg["clef"])
 
@@ -2243,6 +2343,9 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         # dry-run は posted と skipped を書かない。この2つは「前回の送信の回」の境目になるため。
         candidates = passed[: cfg["summary"]["max_candidates"]]
         if not candidates:
+            if remote and not own_errors:
+                skip_remote("not_published_none_passed" if remote.input.get("tweets") else "not_published_no_new")
+                return
             if errors:
                 fail(errors)
             log("候補がないので送らない")
@@ -2258,11 +2361,15 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         log(f"トレンド: {stats['trends']}件")
         if not trends:
             log("まとめるトレンドがないので送らない")
+            if remote:
+                if not args.dry_run:
+                    remote.consume(passed)
+                    consume(db, run_id, passed)
+                skip_remote("not_published_no_trends")
+                return
             if args.dry_run:
                 finish("dry_run", error=format_errors(errors) or None)
                 return
-            if remote:
-                remote.consume(passed)
             consume(db, run_id, passed)
             finish("skipped", error=format_errors(errors) or None)
             if errors or notices:

@@ -133,6 +133,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(digest.urllib.request, "urlopen", forbidden)
     monkeypatch.setattr(digest.subprocess, "run", forbidden)
     monkeypatch.setattr(digest.subprocess, "check_output", forbidden)
+    monkeypatch.setattr(digest, "network_reachable", forbidden)
 
     # 差し替わっていることを、どのテストも走る前に確かめる。
     assert digest.post_discord is fake_post_discord and digest.send_email is fake_send_email

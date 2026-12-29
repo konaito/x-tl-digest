@@ -36,6 +36,8 @@ class FakeState:
         self.calls: list[tuple[str, str, object]] = []
         # 口ごとに、次の要求で返す失敗の状態コードを先頭から使う。例: {"PATCH /sends": [503]}
         self.failures: dict[str, list[int]] = {}
+        # 真なら、previous_send_started_at と received_at を返さない古い受け口になる。
+        self.legacy = False
 
     def now(self) -> datetime:
         return digest.datetime.now(timezone.utc).replace(microsecond=0)
@@ -50,7 +52,7 @@ class FakeState:
             "p_tech": 0.9 if classified else None, "p_worth": 0.9 if classified else None,
             "importance": 2.0 if classified else None,
             "classified_at": iso(self.now() - timedelta(minutes=20)) if classified else None,
-            "send_id": None,
+            "send_id": None, "received_at": iso(self.now() - timedelta(minutes=25)),
         }
         row.update(extra)
         self.tweets[tid] = row
@@ -122,7 +124,7 @@ class FakeState:
         inserted = 0
         for t in body.get("tweets", []):
             if t["id"] not in self.tweets:
-                self.tweets[t["id"]] = {**t, "send_id": None}
+                self.tweets[t["id"]] = {**t, "send_id": None, "received_at": iso(self.now())}
                 inserted += 1
         collect_inserted = False
         if "collect" in body:
@@ -146,10 +148,13 @@ class FakeState:
         )[-50:]
         collected = [c["finished_at"] for c in self.collects if c["status"] == "collected"]
         last = self.sends[-1] if self.sends else None
+        hidden = {"send_id", "received_at"} if self.legacy else {"send_id"}
+        previous = {} if self.legacy else {"previous_send_started_at": iso(boundary) if boundary else None}
         return {
             "ok": True,
             "now": iso(self.now()),
-            "tweets": [{k: v for k, v in t.items() if k != "send_id"} for t in tweets],
+            **previous,
+            "tweets": [{k: v for k, v in t.items() if k not in hidden} for t in tweets],
             "collects": collects,
             "last_collected_at": max(collected) if collected else None,
             "last_send": {k: last[k] for k in ("id", "status", "started_at", "finished_at")} if last else None,
