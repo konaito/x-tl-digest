@@ -314,7 +314,7 @@ This removes the local send job and registers `launchd/x-tl-digest-laptop-collec
 |---|---|
 | Every hour on the hour | Fetch every hour while awake |
 | 9:50 and 19:50 | Fetch just before the 10:00 and 20:00 sends |
-| When registered and at login (`RunAtLoad`) | launchd does not replay times missed while powered off |
+| When registered and at login (`RunAtLoad`) | `man launchd.plist` promises a later start only for times missed during sleep, and says nothing about power-off |
 
 For times that pass during sleep, launchd starts the job once on wake (see `StartCalendarInterval` in `man launchd.plist`). The times follow the Mac's time zone.
 
