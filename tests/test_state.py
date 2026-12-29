@@ -503,26 +503,136 @@ def test_remote_rejected_issue_is_set_aside(env, state, monkeypatch):
     assert state.pending[("web", "2026-12-18-2000")]["rejected"].startswith("Web版の API が HTTP 400")
 
 
-def test_remote_send_fails_when_the_last_collect_failed_and_nothing_is_stored(env, state):
+def assert_not_published(env, state, *parts: str) -> None:
+    (only,) = env.discord
+    assert not only.get("embeds")
+    line = only["content"]
+    assert "\n" not in line and "出さなかった" in line
+    for part in parts:
+        assert part in line
+    assert env.mails == [] and env.summaries == []
+    assert state.sends[-1]["status"] == "skipped"
+    assert not [path for path in state.paths() if path.startswith("PUT ")]
+
+
+def test_remote_send_with_nothing_new_and_a_failed_collect_says_so_in_one_line(env, state):
     state.add_collect(status="collect_failed", minutes_ago=5,
                       errors=[{"stage": "TL取得", "reason": "logged-out page shell"}])
-
-    assert env.run("--state", "remote") == 1
-
-    assert state.sends[0]["status"] == "failed" and "logged-out page shell" in state.sends[0]["error"]
-    assert len(warnings(env)) == 1 and "TL取得" in warnings(env)[0]
-
-
-def test_remote_send_without_candidates_is_skipped(env, state):
-    state.add_collect(fetched=2, inserted=2, minutes_ago=30)
-    state.add_tweet("1")
-    env.reject = set()
-    state.tweets["1"].update({"p_tech": 0.1, "p_worth": 0.1})
+    env.cfg["web"] = {"enabled": True, "endpoint": "https://news.example.com/api/issues"}
 
     assert env.run("--state", "remote") == 0
 
-    assert state.sends[0]["status"] == "skipped"
-    assert env.discord == []
+    assert_not_published(env, state, "新しい投稿が無い", "TL取得", "logged-out page shell")
+    assert "logged-out page shell" in state.sends[0]["error"]
+    assert state.ai_calls == []
+
+
+def test_remote_send_without_passing_posts_is_skipped_with_one_line(env, state):
+    state.add_collect(fetched=1, inserted=1, minutes_ago=30)
+    state.add_tweet("1", p_tech=0.1, p_worth=0.1)
+
+    assert env.run("--state", "remote") == 0
+
+    assert_not_published(env, state, "判定を通った投稿が無い")
+
+
+def test_remote_send_does_not_fill_an_issue_with_posts_from_before_the_previous_send(env, state):
+    state.add_send("skipped", minutes_ago=600)
+    before = iso(digest.datetime.now(timezone.utc) - timedelta(hours=11))
+    state.add_tweet("1", received_at=before, fetched_at=before)
+    state.add_tweet("2", received_at=before, fetched_at=before, classified=False)
+    state.add_collect(fetched=2, inserted=0, minutes_ago=30)
+
+    assert env.run("--state", "remote") == 0
+
+    assert_not_published(env, state, "新しい投稿が無い")
+    assert state.ai_calls == []
+
+
+def test_remote_send_takes_only_the_posts_received_after_the_previous_send(env, state):
+    state.add_send("posted", minutes_ago=600)
+    state.add_tweet("1", received_at=iso(digest.datetime.now(timezone.utc) - timedelta(hours=11)))
+    seed(state, ids=("2",))
+
+    assert env.run("--state", "remote") == 0
+
+    assert env.summaries == [["2"]]
+    assert state.unsent() == ["1"]
+
+
+def test_remote_send_with_a_stale_fetch_and_nothing_new_sends_one_line(env, state):
+    state.add_collect(minutes_ago=300)
+
+    assert env.run("--state", "remote") == 0
+
+    assert_not_published(env, state, "最後に取得できたのは")
+
+
+def test_remote_send_without_trends_sends_the_same_one_line(env, state):
+    seed(state)
+    env.no_trends = True
+
+    assert env.run("--state", "remote") == 0
+
+    (only,) = env.discord
+    assert not only.get("embeds") and "出さなかった" in only["content"]
+    assert env.mails == [] and state.sends[0]["status"] == "skipped"
+
+
+def test_remote_send_still_fails_when_every_classification_fails(env, state):
+    seed(state, classified=False)
+    env.clef_error = True
+
+    assert env.run("--state", "remote") == 1
+
+    assert state.sends[0]["status"] == "failed"
+    assert len(env.discord) == 1 and "Clef判定で失敗" in env.discord[0]["content"]
+
+
+def test_remote_send_with_an_old_api_uses_every_unsent_row_and_logs_it(env, state, capsys):
+    state.legacy = True
+    state.add_send("posted", minutes_ago=600)
+    state.add_tweet("1", received_at=iso(digest.datetime.now(timezone.utc) - timedelta(hours=11)))
+
+    assert env.run("--state", "remote") == 0
+
+    assert env.summaries == [["1"]]
+    assert capsys.readouterr().out.count("previous_send_started_at を返さない") == 1
+
+
+# --- 画像（#42） ---
+
+
+IMAGE = "https://pbs.twimg.com/media/one.jpg"
+
+
+def test_images_travel_from_the_collect_to_the_issue(env, state, monkeypatch):
+    env.fetches = [[1, 2]]
+    env.images = {"1": [IMAGE]}
+    assert env.run("--collect", "--no-classify") == 0
+    assert state.tweets["1"]["images"] == [IMAGE] and state.tweets["2"]["images"] == []
+
+    env.cfg["web"] = {"enabled": True, "endpoint": "https://news.example.com/api/issues"}
+    issues = []
+    real_keychain_get = digest.keychain_get
+    monkeypatch.setattr(digest, "keychain_get",
+                        lambda s: "web-token" if s == digest.WEB_TOKEN_SERVICE else real_keychain_get(s))
+    monkeypatch.setattr(digest, "post_issue", lambda endpoint, token, issue: issues.append(issue) or 201)
+    state.tweets["2"].update({"p_tech": 0.1, "p_worth": 0.1, "classified_at": iso(state.now())})
+
+    assert env.run("--state", "remote") == 0
+
+    (issue,) = issues
+    assert issue["topics"][0]["posts"][0]["images"] == [IMAGE]
+
+
+def test_rows_without_images_from_an_old_api_still_load(env, state):
+    seed(state, ids=("1",))
+    assert "images" not in state.tweets["1"]
+
+    assert env.run("--state", "remote") == 0
+
+    assert state.sends[0]["status"] == "posted"
 
 
 def test_remote_send_warns_when_the_last_fetch_is_stale(env, state):
@@ -731,7 +841,7 @@ def test_fixtures_are_what_digest_sends():
     db.execute("INSERT INTO tweets (id, author, author_name, text, quoted_text, lang, created_at, likes, retweets,"
                " views, urls, fetched_at) VALUES ('1', 'a', 'A', 't', NULL, 'ja', 'c', 1, 0, 1, '[]', 'f')")
     row = db.execute("SELECT * FROM tweets").fetchone()
-    assert set(digest.state_tweet(row)) == set(fixture("c1-collects")["tweets"][0])
+    assert set(digest.state_tweet(row)) - {"images"} == set(fixture("c1-collects")["tweets"][0]) - {"images"}
     db.execute("INSERT INTO runs (started_at, finished_at, status, fetched, inserted, classified) "
                "VALUES ('s', 'f', 'collected', 1, 1, 0)")
     run = db.execute("SELECT * FROM runs").fetchone()

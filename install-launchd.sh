@@ -5,10 +5,23 @@
 #   取得だけの回: launchd/x-tl-digest-collect.plist  ラベルは $LABEL-collect
 # plist の __LABEL__ を $LABEL に、__ROOT__ をこのスクリプトの置き場所に、__HOME__ をホームディレクトリに置き換えて登録する。
 # $LABEL の既定は local.x-tl-digest で、環境変数 LABEL で変えられる。
+#
+# --laptop: 持ち歩く Mac で取得だけをして、送信の回を別の台で動かすときの登録。config.toml の [state] が要る。
+#   取得だけの回は launchd/x-tl-digest-laptop-collect.plist を登録し、手元の送信の回は外す。
 set -eu
+MODE=default
+case "${1:-}" in
+  "") ;;
+  --laptop) MODE=laptop ;;
+  *) echo "使い方: sh install-launchd.sh [--laptop]" >&2; exit 2 ;;
+esac
 LABEL="${LABEL:-local.x-tl-digest}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 DOMAIN="gui/$(id -u)"
+if [ "$MODE" = laptop ] && ! grep -Eq '^[[:space:]]*\[state\]' "$ROOT/config.toml" 2>/dev/null; then
+  echo "--laptop には config.toml の [state] が要る。何も変えていない" >&2
+  exit 1
+fi
 mkdir -p "$ROOT/logs"
 
 install_job() {
@@ -21,12 +34,20 @@ install_job() {
   launchctl bootstrap "$DOMAIN" "$dst"
 }
 
-install_job x-tl-digest "$LABEL"
-install_job x-tl-digest-collect "$LABEL-collect"
+if [ "$MODE" = laptop ]; then
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  rm -f "$HOME/Library/LaunchAgents/$LABEL.plist"
+  install_job x-tl-digest-laptop-collect "$LABEL-collect"
+  set -- "$LABEL-collect"
+else
+  install_job x-tl-digest "$LABEL"
+  install_job x-tl-digest-collect "$LABEL-collect"
+  set -- "$LABEL" "$LABEL-collect"
+fi
 
-# 2本とも登録できたかを表示する。片方が見つからなくても、もう片方は表示してから失敗で終わる。
+# 登録できたかを表示する。どれかが見つからなくても、残りは表示してから失敗で終わる。
 status=0
-for label in "$LABEL" "$LABEL-collect"; do
+for label in "$@"; do
   echo "== $label"
   launchctl print "$DOMAIN/$label" | grep -E 'state|path =' || {
     echo "登録を確かめられない: $label" >&2
