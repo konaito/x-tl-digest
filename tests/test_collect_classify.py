@@ -153,3 +153,68 @@ def test_a_delayed_post_survives_a_send_that_fails(env, state, clef):  # noqa: F
     assert send(env) == 0
 
     assert env.summaries == [["2"], ["2"]] and state.unsent() == ["1"]
+
+
+# --- Workers AI のトークンが無い台（action） ---
+
+
+@pytest.fixture
+def no_token(state, monkeypatch):  # noqa: F811
+    with_token = digest.keychain_get
+
+    def keychain_get(service):
+        if service == digest.CF_AI_TOKEN_SERVICE:
+            raise RuntimeError("項目が無い")
+        return with_token(service)
+
+    monkeypatch.setattr(digest, "keychain_get", keychain_get)
+    return state
+
+
+def test_the_send_without_the_token_runs_to_the_end_without_extra_lines(env, no_token, clef):
+    assert collect(env, 1, 2) == 0
+
+    assert send(env) == 0
+
+    assert len(digests(env)) == 1 and warnings(env) == []
+    assert "警告" not in header(env) and no_token.ai_calls == []
+
+
+def test_the_send_without_the_token_leaves_unjudged_rows_alone(env, no_token, capsys):
+    no_token.add_collect(minutes_ago=1)
+    no_token.add_tweet("1")
+    no_token.add_tweet("2", classified=False)
+
+    assert send(env) == 0
+
+    assert env.summaries == [["1"]] and warnings(env) == []
+    assert "警告" not in header(env) and no_token.unsent() == ["2"]
+    assert "Workers AI のトークンが無い" in capsys.readouterr().out
+
+
+def test_the_dry_run_without_the_token_says_nothing_about_clef(env, no_token, capsys):
+    no_token.add_collect(minutes_ago=1)
+    no_token.add_tweet("1")
+
+    assert env.run("--state", "remote", "--dry-run") == 0
+
+    out = capsys.readouterr().out
+    assert "XおすすめTLの技術トレンド" in out
+    assert "Clef の比べ" not in out and "Traceback" not in out
+
+
+def test_a_send_that_judges_by_itself_counts_its_failures(env, state, monkeypatch):  # noqa: F811
+    def workers_ai(url, token, body):
+        if body["state"]["author"] == "@user2":
+            raise digest.ApiError("Workers AI が HTTP 500", 500)
+        return {"success": True, "result": {"answers": {
+            "is_tech": {"noul": 0.9}, "worth": {"noul": 0.9}, "importance": {"score": 2.0}}}}
+
+    monkeypatch.setattr(digest, "workers_ai_request", workers_ai)
+    state.add_collect(minutes_ago=1)
+    state.add_tweet("1", classified=False)
+    state.add_tweet("2", classified=False)
+
+    assert send(env) == 0
+
+    assert "Clef の判定に1件失敗した" in header(env)

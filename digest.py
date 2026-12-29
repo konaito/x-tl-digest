@@ -121,6 +121,7 @@ TEXT = {
         "not_published_no_new": "前の送信の回より後の新しい投稿が無いので、今回は出さなかった",
         "not_published_none_passed": "判定を通った投稿が無いので、今回は出さなかった",
         "not_published_no_trends": "まとめるトレンドが無いので、今回は出さなかった",
+        "classify_failed": "[警告] Clef の判定に{count}件失敗した",
         "unjudged": "[警告] Clef の判定に失敗して、まだ送れていない投稿が{count}件ある",
         "not_sent_recent": "この回は送らなかった。前の送信の回（{time} に開始）から6時間たっていないと受け口が断った",
         "limit_reached": "利用上限に当たった。いつもの認証: {login}。予備の認証: {fallback}",
@@ -155,6 +156,7 @@ TEXT = {
         "not_published_no_new": "Nothing was published: no new posts since the previous send",
         "not_published_none_passed": "Nothing was published: no post passed the classifier",
         "not_published_no_trends": "Nothing was published: no trend to report",
+        "classify_failed": "[Warning] Posts Clef failed to classify: {count}",
         "unjudged": "[Warning] Posts not sent yet because Clef classification failed: {count}",
         "not_sent_recent": "This run sent nothing: the state API refused it because the previous send (started {time}) was less than 6 hours ago",
         "limit_reached": "Usage limit reached. Usual login: {login}. Fallback login: {fallback}",
@@ -2033,13 +2035,31 @@ class RemoteState:
             errors.append((Stage.FETCH, tr("last_fetch", time=show_time(last))))
         return errors
 
+    def cf_ai_token(self) -> str | None:
+        """判定は取得の台が行うので、送信の台に Workers AI のトークンは無くてよい。"""
+        try:
+            return read_secret("cf_ai_token")
+        except Exception:
+            return None
+
     def classify(self, db: sqlite3.Connection, clef_cfg: dict) -> tuple[int, int]:
-        """判定前の行を REST で判定し、判定の値を選び出しの前に受け口へ書き戻す（C6）。"""
+        """トークンがあれば、判定前の行を REST で判定し、判定の値を選び出しの前に受け口へ書き戻す（C6）。
+
+        判定前の行が受け口に入るのは、取得の回を --no-classify で動かしたときである。
+        """
         before = [r["id"] for r in db.execute("SELECT id FROM tweets WHERE classified_at IS NULL")]
         if not before:
             return 0, 0
+        token = self.cf_ai_token()
+        if token is None:
+            log(f"Workers AI のトークンが無いので、判定前の {len(before)} 件は判定しない（判定は取得の回が行う）")
+            return 0, 0
         try:
-            return classify(db, clef_cfg, rest_clef_runner(clef_cfg, read_secret("cf_ai_token")))
+            done, failed = classify(db, clef_cfg, rest_clef_runner(clef_cfg, token),
+                                    retry_note="この回が号を出すか正常に終わると、次の回の候補にならない")
+            if failed:
+                self.notices.append(tr("classify_failed", count=failed))
+            return done, failed
         finally:
             if not self.dry_run:
                 self.write_back(db, before)
@@ -2062,12 +2082,15 @@ class RemoteState:
 
     def compare_clef(self, clef_cfg: dict) -> None:
         """--dry-run で、受け口の判定済みの3件を REST で判定し直し、値と時間を比べる（#16 の段1）。"""
+        token = self.cf_ai_token()
+        if token is None:
+            return
         rows = [t for t in self.input.get("tweets", []) if t.get("classified_at")][:3]
         if not rows:
             log("Clef の比べ: 受け口に判定済みの行が無い")
             return
         try:
-            runner = rest_clef_runner(clef_cfg, read_secret("cf_ai_token"))
+            runner = rest_clef_runner(clef_cfg, token)
         except Exception as e:
             log(f"Clef の比べ: 始められなかった: {one_line(str(e), 200)}")
             return
