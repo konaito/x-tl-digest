@@ -39,12 +39,14 @@ D1 は1つの文に結べる値が100個までである。行の並びを受け�
 | `state_sends` | 送信の回。`status` は `running`、`posted`、`skipped`、`failed`、`abandoned` | `id`（自動の連番） |
 | `state_pending` | 未送信のメールと号の控え | `kind` と `key` |
 
-`state_tweets` の `urls` は JSON の文字列で持ち、口では配列で受けて配列で返す。公開のページはこの4つの表を読まない。
+4つの表は、公開する号の D1（binding `DB`）ではなく、状態の受け口だけが使う D1（binding `STATE_DB`）に置く。公開のページはこの D1 を読まない。
+
+`state_tweets` の `urls` と `images` は JSON の文字列で持ち、口では配列で受けて配列で返す。`images` は null 可の列である。
 
 ## C1 `POST /api/state/collects`
 
 - `tweets` は200件まで、`collect` と `tweets` はどちらも省ける。
-- 投稿の `id` は数字だけの30桁までの文字列である。`fetched_at` は必須で、ほかの時刻は null でもよい。判定の値（`p_tech`、`p_worth`、`importance`、`classified_at`）は null でも値でも受ける。`urls` は文字列の配列で、省けない。
+- 投稿の `id` は数字だけの30桁までの文字列である。`fetched_at` は必須で、ほかの時刻は null でもよい。判定の値（`p_tech`、`p_worth`、`importance`、`classified_at`）は null でも値でも受ける。`urls` は文字列の配列で、省けない。`images` は `https` の URL の配列で、4件までである。省くか null でもよい。条件に合わない URL が1件でもあれば、本文の全体が 400 になる。
 - `collect` の `source` は1〜100字、`status` は `collected` か `collect_failed` である。`fetched`、`inserted`、`classified` は0以上の整数か null である。`errors` の `stage` は100字まで（空でもよい）、`reason` は2,000字までである。字数は符号位置で数え、Python の `len` と同じになる。
 - 投稿は `id` で入れ、すでにあれば何もしない。`collect` は `source` と `local_run_id` で入れ、すでにあれば何もしない。
 - 応答は `200 {"ok": true, "tweets_inserted": <入った行の数>, "collect_inserted": <collect が新しく入ったか>}` である。`collect` を省いたときは `collect_inserted` が `false` になる。
@@ -54,6 +56,8 @@ D1 は1つの文に結べる値が100個までである。行の並びを受け�
 
 - `lookback_hours` は1〜168の整数で、省くと36である。
 - `tweets` は、`send_id` が無く、`fetched_at` が `now - lookback_hours` より後の行である。新しい順に3,000行までを読み、`fetched_at` の古い順に並べて返す。3,000行に届いたら、それより古い行は返らない。
+- `tweets` の各行は、C1 の列に加えて `received_at` を持つ。行が受け口の DB に入った時刻で、同じ投稿を送り直しても変わらない。`images` は常に配列で返し、値の無い行は `[]` になる。
+- `previous_send_started_at` は、`status` が `posted` か `skipped` の送信の回のうち、いちばん新しい `started_at` である。`running`、`failed`、`abandoned` の回は数えない。無ければ null である。切り替えの `baseline` の回は `posted` なので数える。
 - `collects` は、`posted` か `skipped` の送信の回のうち最後に始まった回より後に始まった、取得の回の結果である。送信の回が無ければ全部が対象になる。新しい方から50件を、`started_at` の古い順に並べて返す。
 - `last_collected_at` は、`status` が `collected` の取得の回の最後の `finished_at` で、無ければ null である。
 - `last_send` は、`id` の最も大きい送信の回の `id`、`status`、`started_at`、`finished_at` である。`running` も含む。無ければ null である。
@@ -93,3 +97,46 @@ D1 は1つの文に結べる値が100個までである。行の並びを受け�
 
 - `classified` は200件までである。`classified_at` が null の行だけを書き換える。
 - 応答は `200 {"ok": true, "updated": <書き換えた行の数>}` である。
+
+## 専用の D1（`STATE_DB`）
+
+| 項目 | 値 |
+| --- | --- |
+| binding | `STATE_DB` |
+| `database_name` | `x-tl-digest-state-db` |
+| マイグレーション | `web/state-db/migrations/` の `.sql`。`db/migrations/` には置かない |
+| ID を書く場所 | `void.config.ts` の `cloudflare.d1_databases` の `STATE_DB` の `database_id` |
+| 手元の ID | 同じ項目の `preview_database_id`。手元だけで使う固定の値で、変えない |
+
+`void deploy` が作るのも、マイグレーションを当てるのも、`DB` だけである。`STATE_DB` は作成も適用も手で行う。binding が無いときは受け口が 500 を返す。`DB` は代わりに使わない。`void.config.ts` に仮の値（`REPLACE_WITH_` で始まる `database_id`）がある間は、`scripts/deploy-workers-builds.sh` がデプロイの前に失敗する。
+
+`cloudflare.d1_databases` を書くと、`void.lock.json` の記録は配列ごと置き換わる。`DB` の項目を消すと、号の D1 が別の物になる。`DB` の項目は ID まで書いたまま残す。
+
+`db/schema.ts` の `state_*` の4表と、`DB` に作った同じ表は使わないが残す。`db/schema.ts` から外すと、`void db generate` が DROP のマイグレーションを作る。
+
+### 本番の作り方と当て方
+
+`web/` で、Cloudflare にログインした状態で行う。`<ACCOUNT_ID>` は `void.lock.json` の `account_id` である。3が済むまで `main` にマージしない。
+
+作者の分は1から3まで済んでいる。`STATE_DB` の ID は `void.config.ts` にあり、`0001_state.sql` は適用済みである。1から3は、自分の分を立てるときに行う。
+
+1. 同じ名前の D1 が無いことを `CLOUDFLARE_ACCOUNT_ID=<ACCOUNT_ID> bunx cf d1 list` で確かめてから作る。`CLOUDFLARE_ACCOUNT_ID=<ACCOUNT_ID> bunx cf d1 create --name x-tl-digest-state-db`。出力の ID を控える。同じ名前の D1 があれば作らず、その ID を使う
+2. `void.config.ts` の `STATE_DB` の `database_id` を控えた ID に替え、`bun run build` を流す。`void.lock.json` の `resolved.d1_databases` で、`DB` の4項目が変わっておらず、`STATE_DB` の `database_id` が新しい ID であることを確かめる。`bun test tests` を流し、2つのファイルを同じコミットに入れる
+3. 当てる。`CLOUDFLARE_ACCOUNT_ID=<ACCOUNT_ID> bunx cf d1 migrations apply <ID> --dir state-db/migrations`。同じ形の `migrations list` で未適用が無いことを確かめる。`CLOUDFLARE_ACCOUNT_ID=<ACCOUNT_ID> bunx cf d1 query <ID> --sql "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"` で4つの表があることを確かめる
+4. `main` にマージする。Workers Builds のログでデプロイの成功を確かめる。`/` と `/api/issues?limit=1` が 200 を返し、token の無い `GET /api/state/send-input` が 401 を返すことを確かめる
+
+401 の応答だけでは、`STATE_DB` を読めるかは分からない。token を持つ呼び手が `GET /api/state/send-input` で 200 と `previous_send_started_at` のキーを受ければ、読めている。
+
+### 以後のスキーマの変更
+
+`state-db/migrations/` に次の番号の `.sql` を足す。適用済みのファイルは書き換えない。文は `--> statement-breakpoint` で区切る。`main` にマージする前に、上の3のコマンドで本番に当てる。
+
+手元の D1 には次のように当てる。`void db migrate` は `DB` にしか当てない。
+
+```sh
+bunx cf d1 migrations apply 00000000-0000-4000-8000-000000000016 --local --persist-to .void --dir state-db/migrations
+```
+
+### 戻し方
+
+マージしたコミットを revert する PR を `main` に入れる。Workers Builds が前の形をデプロイし、受け口は `DB` の `state_*` を読み書きする。`void.config.ts` と `void.lock.json` は一緒に戻す。`STATE_DB` は消さない。`STATE_DB` に入った送信の回の記録は `DB` に移らない。受け口を使う回が本番で動いた後に戻すときは、先に送信の回の Hook を止める。戻した後の受け口は `previous_send_started_at` と `received_at` を返さない。`digest.py` は、`DB` の `state_tweets` の行のうち `send_id` が無く `lookback_hours` 以内のものを全部候補にするので、古い投稿が号に混ざり得る。送信の回を再開する前に、同じ投稿を送り直さないかを確かめる。

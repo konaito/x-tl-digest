@@ -1081,6 +1081,15 @@ def start_local(repo: Path, scratch: Path, evid: Path, rec: Recorder, summary: d
     if not rec.check("void db migrate が使い捨てのディレクトリの .void に手元の D1 を作る",
                      migrate.returncode == 0 and any("/d1/" in f for f in d1_files), summary["migrate"]):
         return None
+    lock = json.loads((scratch / "void.lock.json").read_text())
+    state_id = next(d["preview_database_id"] for d in lock["resolved"]["d1_databases"] if d["binding"] == "STATE_DB")
+    state_migrate = subprocess.run(["bunx", "cf", "d1", "migrations", "apply", state_id, "--local", "--persist-to", ".void",
+                                    "--dir", "state-db/migrations"], cwd=scratch, env=env, capture_output=True,
+                                   text=True, stdin=subprocess.DEVNULL, timeout=180)
+    (evid / "state-migrate.log").write_text(f"exit={state_migrate.returncode}\n{state_migrate.stdout}{state_migrate.stderr}")
+    if not rec.check("cf d1 migrations apply --local が専用 D1（STATE_DB）にマイグレーションを当てる",
+                     state_migrate.returncode == 0, state_migrate.stderr[-2000:]):
+        return None
     extra_env = dict(extra_env or {})
     if prepare is not None:
         prepared = prepare()

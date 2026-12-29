@@ -841,7 +841,7 @@ def test_fixtures_are_what_digest_sends():
     db.execute("INSERT INTO tweets (id, author, author_name, text, quoted_text, lang, created_at, likes, retweets,"
                " views, urls, fetched_at) VALUES ('1', 'a', 'A', 't', NULL, 'ja', 'c', 1, 0, 1, '[]', 'f')")
     row = db.execute("SELECT * FROM tweets").fetchone()
-    assert set(digest.state_tweet(row)) - {"images"} == set(fixture("c1-collects")["tweets"][0]) - {"images"}
+    assert set(digest.state_tweet(row)) == set(fixture("c1-collects")["tweets"][0])
     db.execute("INSERT INTO runs (started_at, finished_at, status, fetched, inserted, classified) "
                "VALUES ('s', 'f', 'collected', 1, 1, 0)")
     run = db.execute("SELECT * FROM runs").fetchone()

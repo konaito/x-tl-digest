@@ -294,7 +294,11 @@ X の取得を手元の Mac（持ち歩くノートパソコンでもよい）�
 
 最後の取得の回が失敗していたときと、最後に取得できた回が `[state] stale_hours`（既定3時間）より前のときは、Discord のヘッダに警告を出す。`--dry-run` は受け口を読むだけで、送信の回も判定の値も書かない。受け口の判定済みの3件を REST で判定し直し、値と時間をログに出す。
 
-[action](https://github.com/konaito/action) の決まった命令の run で動かすときの命令と環境変数は、[.action/tasks.json](.action/tasks.json) にある。手元の送信の回から切り替えるときは、手元の2本の定期実行を止め、`[state]` を書いてから、取得の台で `uv run digest.py --state-baseline` を1回動かす。手元の最後の送信の回を受け口の基準にし、それまでに受け口にたまった投稿を送った扱いにするので、取得の回が受け口に送る前に動かす。基準の回の開始時刻には、手元の最後の送信の回の開始時刻が入る。そこから6時間以内の送信の回は、何もせずに終わる。
+[action](https://github.com/konaito/action) の決まった命令の run で動かすときの命令と環境変数は、[.action/tasks.json](.action/tasks.json) にある。手元の送信の回から切り替えるときは、手元の2本の定期実行を止め、`[state]` を書いてから、取得の台に取得だけの回を登録する（持ち歩く Mac は次の節の `./install-launchd.sh --laptop`）。
+
+受け口に投稿が無い状態から切り替えるなら、`uv run digest.py --state-baseline` は使わなくてよい。手元で送った投稿は、取得の回が受け口に送らないためである。ただし別の台が送っていた場合は、最初の号にその台が送った投稿が混ざることがある。手元に戻した後に切り替え直すときは、手元で送った投稿が受け口に未送信のまま残っていることがあるので、このコマンドを使う。
+
+使う場合は、取得の回が受け口に送る前に、取得の台で1回動かす。持ち歩く Mac では `./install-launchd.sh --laptop` より前である。後に動かすと、受け口に送った新しい投稿まで送った扱いになる。このコマンドは、手元の最後の送信の回を受け口の基準にし、受け口の未送信の投稿を全部送った扱いにする。基準の回の開始時刻には、手元の最後の送信の回の開始時刻が入る。そこから6時間以内の送信の回は、`recent_send` で何もせずに終わる。
 
 手元の送信の回へ戻すときは、別の台の送信の回を止めた後に、取得の台で `uv run digest.py --state-rollback` を1回動かす。受け口の側が送った投稿に手元で送った印を付け、受け口の判定の値を手元の判定前の投稿に写し、未送信のメールと号を `data/` に移す。そのうえで手元の送信の回を動かし始める（macOS では `[state]` を消してから `./install-launchd.sh`）。
 
@@ -365,7 +369,20 @@ echo "NEWS_API_TOKEN=$(openssl rand -hex 32)" > .env
 bunx vite    # http://127.0.0.1:5317
 ```
 
-自分の分を公開するときは、[web/void.config.ts](web/void.config.ts) の `DOMAIN` を自分の Cloudflare アカウントのゾーンにあるホスト名に書き換え、`web/void.lock.json` を消す。このファイルは作者の D1 を指しており、消してから初回のデプロイをすると新しい D1 ができる。そのうえで手元から1回デプロイし、token を入れる。
+自分の分を公開するときは、[web/void.config.ts](web/void.config.ts) の `DOMAIN` を自分の Cloudflare アカウントのゾーンにあるホスト名に書き換え、`web/void.lock.json` を消す。このファイルは作者の Cloudflare の資源を記録している。
+
+D1 は2つ要る。号を置く `DB` と、状態の受け口の `STATE_DB` である。`void.config.ts` の2つの `database_id` は作者のものなので、自分のアカウントに D1 を2つ作り、出力の ID に差し替える。状態の受け口を使わない場合も、2つとも差し替える。`preview_database_id` は手元だけで使う値なので変えない。`void deploy` は `STATE_DB` の作成とマイグレーションをしないので、手で当てる。詳しくは [web/STATE_API.md](web/STATE_API.md) の「専用の D1」の節にある。
+
+```sh
+cd web
+bun install
+export CLOUDFLARE_ACCOUNT_ID=<自分のアカウントの ID>
+bunx cf d1 create --name x-tl-digest-news-db     # ID を DB の database_id に書く
+bunx cf d1 create --name x-tl-digest-state-db    # ID を STATE_DB の database_id に書く
+bunx cf d1 migrations apply <STATE_DB の ID> --dir state-db/migrations
+```
+
+そのうえで手元から1回デプロイし、token を入れる。初回の手元のデプロイは `scripts/deploy-workers-builds.sh` を通らないので、ID の確認は行われない。流す前に、2つの ID が自分のものであることを確かめる。
 
 ```sh
 cd web

@@ -296,7 +296,11 @@ Anything that starts the run on time will do. With [observation](https://github.
 
 When the last collect run failed, or the last successful one is older than `[state] stale_hours` (3 by default), the Discord header shows a warning. `--dry-run` only reads the state API and writes neither the send run nor classifications. It reclassifies three classified posts from the state API with the REST API and logs the values and the time.
 
-The command and environment variables for running on [action](https://github.com/konaito/action) as a fixed-command run are in [.action/tasks.json](.action/tasks.json). To switch from local send runs, stop both local jobs, write `[state]`, then run `uv run digest.py --state-baseline` once on the fetching machine. It makes your last local send run the baseline in the state API and marks the posts collected there so far as sent, so run it before any collect run sends to the state API. The baseline run takes the start time of your last local send run, and a send run within 6 hours of that time does nothing.
+The command and environment variables for running on [action](https://github.com/konaito/action) as a fixed-command run are in [.action/tasks.json](.action/tasks.json). To switch from local send runs, stop both local jobs, write `[state]`, then register only the collect run on the fetching machine (on a laptop, `./install-launchd.sh --laptop` in the next section).
+
+If the state API holds no posts when you switch, you do not need `uv run digest.py --state-baseline`, because collect runs do not send posts that a local send run already sent. If another machine was sending, though, the first issue may include posts that machine sent. When you switch again after going back to local send runs, posts you sent locally may still be unsent in the state API, so use the command then.
+
+If you use it, run it once on the fetching machine before any collect run sends to the state API. On a laptop, that means before `./install-launchd.sh --laptop`. Run afterwards, it also marks the new posts in the state API as sent. The command makes your last local send run the baseline in the state API and marks every unsent post there as sent. The baseline run takes the start time of your last local send run, and a send run within 6 hours of that time does nothing and ends with `recent_send`.
 
 To switch back to local send runs, stop the send runs on the other machine, then run `uv run digest.py --state-rollback` once on the fetching machine. It marks the posts the other machine sent as sent locally, copies the state API's classifications to local unclassified posts, and moves unsent emails and issues to `data/`. Then start the local send runs again (on macOS, remove `[state]` and run `./install-launchd.sh`).
 
@@ -367,7 +371,20 @@ echo "NEWS_API_TOKEN=$(openssl rand -hex 32)" > .env
 bunx vite    # http://127.0.0.1:5317
 ```
 
-To publish your own copy, change `DOMAIN` in [web/void.config.ts](web/void.config.ts) to a host name in a zone on your Cloudflare account, and delete `web/void.lock.json`. The lock file records the author's D1 database, and the first deploy without it creates a new one. Then deploy once from your machine and set the token:
+To publish your own copy, change `DOMAIN` in [web/void.config.ts](web/void.config.ts) to a host name in a zone on your Cloudflare account, and delete `web/void.lock.json`. The lock file records the author's Cloudflare resources.
+
+You need two D1 databases: `DB` for the issues and `STATE_DB` for the state API. Both `database_id` values in `void.config.ts` are the author's, so create two databases in your account and replace both with the IDs in the output. Replace both even if you do not use the state API. Leave `preview_database_id` as it is, since it is only used locally. `void deploy` neither creates nor migrates `STATE_DB`, so apply its migrations by hand. The details are in [web/STATE_API.md](web/STATE_API.md) (in Japanese), under 「専用の D1」.
+
+```sh
+cd web
+bun install
+export CLOUDFLARE_ACCOUNT_ID=<your account ID>
+bunx cf d1 create --name x-tl-digest-news-db     # put the ID in DB's database_id
+bunx cf d1 create --name x-tl-digest-state-db    # put the ID in STATE_DB's database_id
+bunx cf d1 migrations apply <STATE_DB ID> --dir state-db/migrations
+```
+
+Then deploy once from your machine and set the token. This first deploy does not go through `scripts/deploy-workers-builds.sh`, so no ID check happens. Check that both IDs are yours before you run it.
 
 ```sh
 cd web

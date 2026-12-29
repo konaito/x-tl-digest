@@ -4,6 +4,8 @@
 
 ## Sub-features
 
+- `state-db`: 受け口の表は専用の D1（binding `STATE_DB`）にある。公開する号の D1 の `state_*` には行が増えない。
+- `state-images`: `tweets` の `images` は `POST /collects` から `GET /send-input` まで配列で往復する。`received_at` と `previous_send_started_at` も返る。
 - `state-auth`: `/api/state` の7口は `Authorization: Bearer <STATE_API_TOKEN>` が要る。token なし、違う token、`NEWS_API_TOKEN` の値は 401 になる。Worker に `STATE_API_TOKEN` が無いときも全部 401 になる。
 - `state-collect-push`: `[state]` がある取得の回は、`lookback_hours` 以内に取り、まだ送っていない投稿と、まだ送っていない取得の回の結果を `POST /api/state/collects` に送る。手元の `tweets` と `runs` の `pushed_at` に印が付く。`--no-classify` では判定しない。
 - `state-send-remote`: `--state remote` は `POST /sends`、`GET /send-input`、判定前の行の Workers AI の REST での判定、`PATCH /tweets` での書き戻し、Discord の直前の `PATCH /sends/{id}` の consume、送信、`PATCH /sends/{id}` の posted の順に動く。手元の `data/digest.sqlite` には触らない。
@@ -29,8 +31,8 @@ Preconditions:
 - `claude` はいつもにせものを使うので、ログインは要らない。
 
 - **通しで動かす。** `uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run state-local` を実行する。終了コード0で、全部の項目が PASS になる。`--fake-claude` は付けない（付けると引数の誤りで止まる）。
-- **何をしているか。** `web/` の使い捨ての写しを手元の D1 と vite で立て、`.env` に `NEWS_API_TOKEN` と `STATE_API_TOKEN` の乱数を書く。digest.py は別の使い捨てのディレクトリに写し、`config.toml` を置かずに `X_TL_DIGEST_CONFIG` で設定を渡し、`has_keychain` を偽にして秘密を環境変数で渡す。action と同じ形である。Discord、メール送信 API、Workers AI の REST は、台本が 127.0.0.1 に立てるにせものに向ける。号は写しの `/api/issues` に本当に送る。
-- **順番。** 1 取得の回（`--collect --no-classify --no-fetch`）、2 dry-run、3 送信の回、4 重ねて起きた回、5 戻し、6 基準の送信の回。各段の後に `GET /api/state/send-input` を読み、受け口の状態で判定する。
+- **何をしているか。** `web/` の使い捨ての写しを手元の D1 と vite で立て（専用の D1 には `cf d1 migrations apply --local` で当てる）、`.env` に `NEWS_API_TOKEN` と `STATE_API_TOKEN` の乱数を書く。digest.py は別の使い捨てのディレクトリに写し、`config.toml` を置かずに `X_TL_DIGEST_CONFIG` で設定を渡し、`has_keychain` を偽にして秘密を環境変数で渡す。action と同じ形である。Discord、メール送信 API、Workers AI の REST は、台本が 127.0.0.1 に立てるにせものに向ける。号は写しの `/api/issues` に本当に送る。
+- **順番。** 1 取得の回（`--collect --no-classify --no-fetch`）、2 dry-run、3 送信の回、4 重ねて起きた回、5 戻し、6 基準の送信の回、7 `images` つきの投稿を受け口に直接送る。最後に手元の2つの D1 の `state_*` の行数を数える。digest.py が `images` を送って読む往復は、この台本では見ていない。各段の後に `GET /api/state/send-input` を読み、受け口の状態で判定する。
 - **認証を見る。** 7口を token なしで叩いて全部 401、`NEWS_API_TOKEN` の値で `send-input` が 401 になる。
 - **送信の回を見る。** `3-send.discord.json` に号が1件あり、見出しの2行目が `取得 1回・4件（新規 4件）→ 判定通過 3件` で始まる。メールは宛先ごとに呼ばれる。にせものが断る宛先には、間隔を空けて3回まで送り直すので、この段は10秒ほどかかる。その後、警告の1行が出て、受け口の控えに `to` が届かなかった宛先だけのメールが入る。受け口には判定を通らなかった1件（カレー）だけが未送信で残り、その行の `p_tech` は書き戻された 0.1 になる。
 
