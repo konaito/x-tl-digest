@@ -280,7 +280,7 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     rec.check("4 重ねて起きた回: 終了コード0で、何も送らない",
               proc.returncode == 0 and len([r for r in stub.discord() if r["body"].get("embeds")]) == 1,
               proc.stderr[-2000:])
-    rec.check("4 重ねて起きた回: 6時間以内の送信の回を見て止まったとログに出た", "6時間以内" in proc.stdout)
+    rec.check("4 重ねて起きた回: 受け口が断って止まったとログに出た", "受け口が送信の回を断った" in proc.stdout)
 
     # 5. 戻し
     proc = run_digest(evid, scratch, env, "5-rollback", "--state-rollback")

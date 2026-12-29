@@ -33,7 +33,9 @@ def header(env) -> str:
 
 
 def enable_state(env) -> None:
-    env.cfg["state"] = {"endpoint": ENDPOINT, "source": "mac-mini"}
+    # 定刻を試験の時刻の3時間前に置く。何分前の送信の回がこの定刻より前か後かを、流す時刻で変えないため。
+    slot = digest.datetime.now(digest.JST) - timedelta(hours=3)
+    env.cfg["state"] = {"endpoint": ENDPOINT, "source": "mac-mini", "send_times": [f"{slot:%H:%M}"]}
     env.cfg["clef"]["account_id"] = "test-account"
 
 
@@ -822,9 +824,9 @@ def test_action_tasks_match_the_agreed_shape():
         assert set(task["env"]) <= set(digest.SECRET_ENV.values()) | {digest.CONFIG_ENV}
     assert set(send["env"]) == {
         "X_TL_DIGEST_CONFIG", "X_TL_DIGEST_DISCORD_WEBHOOK", "X_TL_DIGEST_MAIL_URL", "X_TL_DIGEST_MAIL_TOKEN",
-        "X_TL_DIGEST_WEB_TOKEN", "X_TL_DIGEST_STATE_TOKEN", "X_TL_DIGEST_CF_AI_TOKEN",
+        "X_TL_DIGEST_WEB_TOKEN", "X_TL_DIGEST_STATE_TOKEN",
     }
-    assert dry["env"] == ["X_TL_DIGEST_CONFIG", "X_TL_DIGEST_STATE_TOKEN", "X_TL_DIGEST_CF_AI_TOKEN"]
+    assert dry["env"] == ["X_TL_DIGEST_CONFIG", "X_TL_DIGEST_STATE_TOKEN"]
 
 
 def test_example_config_keeps_state_commented_out():

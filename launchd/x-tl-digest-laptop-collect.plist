@@ -13,7 +13,6 @@
     <string>__ROOT__</string>
     <string>__ROOT__/digest.py</string>
     <string>--collect</string>
-    <string>--no-classify</string>
     <string>--min-interval</string>
     <string>30</string>
     <string>--wait-network</string>

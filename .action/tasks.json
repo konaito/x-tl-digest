@@ -10,8 +10,7 @@
         "X_TL_DIGEST_MAIL_URL",
         "X_TL_DIGEST_MAIL_TOKEN",
         "X_TL_DIGEST_WEB_TOKEN",
-        "X_TL_DIGEST_STATE_TOKEN",
-        "X_TL_DIGEST_CF_AI_TOKEN"
+        "X_TL_DIGEST_STATE_TOKEN"
       ],
       "claude": true
     },
@@ -19,7 +18,7 @@
       "command": ["uv", "run", "--frozen", "digest.py", "--state", "remote", "--dry-run"],
       "cwd": ".",
       "timeoutMinutes": 20,
-      "env": ["X_TL_DIGEST_CONFIG", "X_TL_DIGEST_STATE_TOKEN", "X_TL_DIGEST_CF_AI_TOKEN"],
+      "env": ["X_TL_DIGEST_CONFIG", "X_TL_DIGEST_STATE_TOKEN"],
       "claude": true
     }
   }

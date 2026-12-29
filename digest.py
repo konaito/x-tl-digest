@@ -4,7 +4,7 @@ launchd（Linux では cron）から2種類の回を起動する想定。設定�
 
 - 取得だけの回（--collect）: TL を取得して Clef で判定し、DB にためる。要約も送信もしない。
 - 送信の回（フラグなし）: 10:00 と 20:00。自分でも取得と判定を行い、前回の送信の回より後にたまった分を要約して送る。
-- 受け口を使う送信の回（--state remote）: 取得をせず、受け口の行を判定、要約して送る。新しい投稿が無ければ送らない。
+- 受け口を使う送信の回（--state remote）: 取得をせず、受け口の行を要約して送る。判定は取得の台が済ませる。\n  新しい投稿が無ければ送らない。
 """
 
 import argparse
@@ -89,6 +89,8 @@ class Stage(StrEnum):
     MAIL = "メール送信"
     WEB = "Web版送信"
     STATE = "状態の受け口"
+    # 失敗の段ではない。reason は判定できずに受け口へ送っていない投稿の数で、取得の回が送信の回へ渡す。
+    UNJUDGED = "判定の残り"
 
 
 TEXT = {
@@ -119,6 +121,12 @@ TEXT = {
         "not_published_no_new": "前の送信の回より後の新しい投稿が無いので、今回は出さなかった",
         "not_published_none_passed": "判定を通った投稿が無いので、今回は出さなかった",
         "not_published_no_trends": "まとめるトレンドが無いので、今回は出さなかった",
+        "not_published_only_old": "前の送信の回より後に取った投稿で判定を通ったものが無いので、今回は出さなかった",
+        "held_back": "判定を通ったのに号に入れなかった投稿が{count}件ある（前の送信の回より前に取った分で、次の号にも入れない）",
+        "unjudged_received": "[警告] 判定前の投稿が{count}件届いた。この台では判定できないので号の候補にしない。取得の台の定期実行を入れ直す",
+        "classify_failed": "[警告] Clef の判定に{count}件失敗した",
+        "unjudged": "[警告] Clef の判定に失敗して、まだ送れていない投稿が{count}件ある",
+        "not_sent_recent": "この回は送らなかった。前の送信の回（{time} に開始）から6時間たっていないと受け口が断った",
         "limit_reached": "利用上限に当たった。いつもの認証: {login}。予備の認証: {fallback}",
         "limit_until": "{time} に戻る",
         "limit_unknown": "リセット時刻は読めず、{time} より後に試し直す",
@@ -151,6 +159,12 @@ TEXT = {
         "not_published_no_new": "Nothing was published: no new posts since the previous send",
         "not_published_none_passed": "Nothing was published: no post passed the classifier",
         "not_published_no_trends": "Nothing was published: no trend to report",
+        "not_published_only_old": "Nothing was published: no post fetched since the previous send passed the classifier",
+        "held_back": "Posts that passed but were left out: {count} (fetched before the previous send; later issues will not include them either)",
+        "unjudged_received": "[Warning] Unclassified posts received: {count}. This machine cannot classify them, so they are left out. Reinstall the schedule on the fetching machine",
+        "classify_failed": "[Warning] Posts Clef failed to classify: {count}",
+        "unjudged": "[Warning] Posts not sent yet because Clef classification failed: {count}",
+        "not_sent_recent": "This run sent nothing: the state API refused it because the previous send (started {time}) was less than 6 hours ago",
         "limit_reached": "Usage limit reached. Usual login: {login}. Fallback login: {fallback}",
         "limit_until": "back at {time}",
         "limit_unknown": "reset time unreadable, will try again after {time}",
@@ -169,6 +183,7 @@ STAGE_LABELS = {
         Stage.MAIL: "Sending the email",
         Stage.WEB: "Posting to the web archive",
         Stage.STATE: "The state API",
+        Stage.UNJUDGED: "Posts waiting for classification",
     },
 }
 
@@ -417,6 +432,10 @@ def apply_settings(cfg: dict) -> None:
         sys.exit("config.toml の [web] が enabled = true なのに endpoint が空")
     if "state" in cfg and not cfg["state"].get("endpoint"):
         sys.exit("config.toml の [state] に endpoint が無い")
+    send_times = cfg.get("state", {}).get("send_times", list(DEFAULT_SEND_TIMES))
+    if not (isinstance(send_times, list) and send_times and all(
+            isinstance(t, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t) for t in send_times)):
+        sys.exit(f'config.toml の [state] send_times は ["10:00", "20:00"] の形にする: {send_times!r}')
     LANGUAGE, TZ = language, tz
     KEYCHAIN_ACCOUNT = cfg.get("keychain_account") or os.environ.get("USER", "")
     KEYCHAIN_SERVICES = DEFAULT_KEYCHAIN_SERVICES | services
@@ -678,19 +697,29 @@ def rest_clef_runner(clef_cfg: dict, token: str):
     return run
 
 
-def classify(db: sqlite3.Connection, clef_cfg: dict, runner=None) -> tuple[int, int]:
+def classify(
+    db: sqlite3.Connection, clef_cfg: dict, runner=None, since: str | None = None,
+    failed_before: frozenset[str] = frozenset(), retry_note: str = "次回に再判定する",
+) -> tuple[int, int]:
+    """判定前の投稿を判定し、（できた数, 失敗した数）を返す。1件もできなければ例外にする。
+
+    since より前に取得した投稿は判定しない。失敗したのが failed_before の投稿だけなら例外にしない。
+    前から失敗する1件が残っているだけの回を、毎回の失敗にしないためである。
+    """
     runner = runner or run_clef
-    rows = db.execute("SELECT * FROM tweets WHERE classified_at IS NULL").fetchall()
+    query = "SELECT * FROM tweets WHERE classified_at IS NULL"
+    rows = db.execute(f"{query} AND fetched_at >= ?", (since,)) if since else db.execute(query)
+    rows = rows.fetchall()
     if not rows:
         return 0, 0
-    done, failed, errors = 0, 0, []
+    done, failed_ids, errors = 0, set(), []
     with ThreadPoolExecutor(max_workers=clef_cfg["concurrency"]) as pool:
         futures = {pool.submit(runner, clef_cfg, row): row["id"] for row in rows}
         for fut in as_completed(futures):
             try:
                 ans = fut.result()
-            except Exception as e:  # 1件の失敗で全体を止めず、次回に再判定する
-                failed += 1
+            except Exception as e:  # 1件の失敗で全体を止めない
+                failed_ids.add(futures[fut])
                 errors.append(str(e))
                 continue
             db.execute(
@@ -699,11 +728,18 @@ def classify(db: sqlite3.Connection, clef_cfg: dict, runner=None) -> tuple[int, 
             )
             done += 1
     db.commit()
-    if done == 0:
+    failed = len(failed_ids)
+    if done == 0 and not failed_ids <= failed_before:
         raise RuntimeError(f"Clef の判定が全件失敗した（{failed}件）: {errors[0]}")
     if failed:
-        log(f"Clef の判定に {failed} 件失敗した。次回に再判定する: {errors[0]}")
+        log(f"Clef の判定に {failed} 件失敗した。{retry_note}: {errors[0]}")
     return done, failed
+
+
+def lookback_since(summary_cfg: dict) -> str:
+    """これより前に取得した投稿は、送信の回の候補にしない。"""
+    since = datetime.now(timezone.utc) - timedelta(hours=summary_cfg["lookback_hours"])
+    return since.isoformat(timespec="seconds")
 
 
 def select_passed(db: sqlite3.Connection, clef_cfg: dict, summary_cfg: dict) -> list[sqlite3.Row]:
@@ -711,7 +747,7 @@ def select_passed(db: sqlite3.Connection, clef_cfg: dict, summary_cfg: dict) -> 
 
     要約に渡すのは先頭の max_candidates 件。取得だけの回がためた分も、lookback_hours 以内ならここに入る。
     """
-    since = (datetime.now(timezone.utc) - timedelta(hours=summary_cfg["lookback_hours"])).isoformat(timespec="seconds")
+    since = lookback_since(summary_cfg)
     return db.execute(
         """SELECT * FROM tweets
            WHERE digest_run IS NULL AND classified_at IS NOT NULL AND fetched_at >= ?
@@ -1651,10 +1687,23 @@ STATE_INPUT_MAX_TWEETS = 3000
 STATE_REASON_MAX = 2000
 DEFAULT_STATE_SOURCE = "collect"
 DEFAULT_STALE_HOURS = 3
+# 送信の回の定刻（timezone の時刻）。observation の Hook の時刻とそろえる。
+DEFAULT_SEND_TIMES = ("10:00", "20:00")
 STATE_TWEET_KEYS = (
     "id", "author", "author_name", "text", "quoted_text", "lang", "created_at", "likes", "retweets", "views",
     "urls", "images", "fetched_at", "p_tech", "p_worth", "importance", "classified_at",
 )
+
+
+def send_slot_start(now: datetime, send_times) -> datetime:
+    """now 以前でいちばん近い定刻を返す。受け口はこの時刻より後の送信の回があれば、重ねて起きた回として断る。"""
+    local = now.astimezone(TZ)
+    slots = [
+        local.replace(hour=int(value[:2]), minute=int(value[3:]), second=0, microsecond=0) - timedelta(days=days)
+        for value in send_times
+        for days in (0, 1)
+    ]
+    return max(slot for slot in slots if slot <= local)
 
 
 def parse_json(raw: str):
@@ -1767,18 +1816,19 @@ def push_batches(tweets: list[dict], collect: dict | None) -> list[dict]:
     return batches
 
 
-def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int | None) -> None:
+def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int | None, unjudged: bool) -> None:
     """取得の回の終わりに、まだ受け口に送っていない投稿と取得の回の結果を送る（C1）。
 
     run_id が None の回は取得をしていないので、残っている分だけを送る。
+    判定前の投稿は、unjudged（--no-classify の回で、判定を送信の回に任せるとき）でなければ送らない。
+    判定できた後の回が送るので、受け口に入る時刻はその時になり、次の送信の回の候補になる。
     送れなくても取得の回の終了コードは変えない。次の取得の回が送り直す。送る範囲は lookback_hours 以内に限る。
     それより古い行は送信の回の候補にならず、[state] を足した直後に過去の行を全部送らないため。
     """
     try:
         api = StateApi(cfg)
         ensure_push_columns(db)
-        since = (datetime.now(timezone.utc) - timedelta(hours=cfg["summary"]["lookback_hours"])).isoformat(
-            timespec="seconds")
+        since = lookback_since(cfg["summary"])
         earlier = db.execute(
             """SELECT * FROM runs WHERE status IN ('collected', 'collect_failed') AND pushed_at IS NULL
                AND id < COALESCE(?, id + 1) AND started_at >= ? ORDER BY id LIMIT ?""",
@@ -1796,8 +1846,9 @@ def push_to_state(db: sqlite3.Connection, cfg: dict, run_id: int | None) -> None
             db.commit()
         rows = db.execute(
             """SELECT * FROM tweets WHERE pushed_at IS NULL AND digest_run IS NULL AND fetched_at >= ?
+                 AND (classified_at IS NOT NULL OR ?)
                ORDER BY fetched_at, id""",
-            (since,),
+            (since, unjudged),
         ).fetchall()
         collect = None
         if run_id is not None:
@@ -1891,18 +1942,31 @@ class RemoteState:
         self.send_id: int | None = None
         self.posted = False
         self.notices: list[str] = []
+        self.skipped_notice: str | None = None
         self.input: dict = {}
 
     def begin(self) -> bool:
-        """送信の回を受け口に作り（C3）、入力を読む（C2）。重ねて起きた回なら False を返す。"""
+        """送信の回を受け口に作り（C3）、入力を読む（C2）。受け口が recent_send で断った回なら False を返す。
+
+        断った相手がこの定刻の送信の回なら、二重に起きただけである。前の定刻の回なら、この定刻の分は出ないので
+        skipped_notice に知らせの文を入れる。
+        """
         if not self.dry_run:
+            started_at = now_iso()
+            slot = send_slot_start(datetime.fromisoformat(started_at),
+                                   self.cfg["state"].get("send_times", DEFAULT_SEND_TIMES))
+            body = {"started_at": started_at,
+                    "slot_started_at": slot.astimezone(timezone.utc).isoformat(timespec="seconds")}
             try:
-                result = self.api.call("POST", "/sends", {"started_at": now_iso()})
+                result = self.api.call("POST", "/sends", body)
             except StateError as e:
                 if e.status == 409 and isinstance(e.data, dict) and e.data.get("error") == "recent_send":
                     send = e.data.get("send") or {}
-                    log(f"6時間以内に始まった送信の回がある（id {send.get('id')}、{send.get('status')}、"
+                    log(f"受け口が送信の回を断った（前の回は id {send.get('id')}、{send.get('status')}、"
                         f"{send.get('started_at')} に開始）ので、この回は何もせずに終える")
+                    other = send.get("started_at")
+                    if send.get("status") != "running" and other and datetime.fromisoformat(other) < slot:
+                        self.skipped_notice = tr("not_sent_recent", time=show_time(other))
                     return False
                 raise
             self.send_id = result["send_id"]
@@ -1924,6 +1988,14 @@ class RemoteState:
             return
         since = datetime.fromisoformat(boundary)
         self.input["tweets"] = [t for t in tweets if datetime.fromisoformat(t["received_at"]) > since]
+
+    def has_only_old_posts(self, passed: list[sqlite3.Row]) -> bool:
+        """判定を通った投稿が、全部前の送信の回より前に取ったものなら真。遅れて判定できた投稿だけでは号を作らないため。"""
+        boundary = self.input.get("previous_send_started_at")
+        if boundary is None or not passed:
+            return False
+        since = datetime.fromisoformat(boundary)
+        return all(datetime.fromisoformat(r["fetched_at"]) <= since for r in passed)
 
     def load(self, db: sqlite3.Connection) -> None:
         received = len(self.input.get("tweets", []))
@@ -1951,11 +2023,19 @@ class RemoteState:
             log(f"受け口が返す投稿の上限（{STATE_INPUT_MAX_TWEETS}件）に届いた。これより古い行は今回の候補にならない")
 
     def collect_errors(self) -> list[tuple[str, str]]:
-        """取得の回の結果から、Discord のヘッダに出す取得の失敗を作る（#16 の論点11）。"""
+        """取得の回の結果から、Discord のヘッダに出す取得の失敗を作る（#16 の論点11）。
+
+        最後の取得の回が判定できずに残した投稿があれば、その数を notices に足す。
+        """
         errors: list[tuple[str, str]] = []
         collects = self.input.get("collects", [])
+        latest = collects[-1].get("errors", []) if collects else []
+        for e in latest:
+            if e.get("stage") == Stage.UNJUDGED:
+                self.notices.append(tr("unjudged", count=e.get("reason", "")))
         if collects and collects[-1]["status"] == "collect_failed":
-            for e in collects[-1].get("errors") or [{"stage": Stage.FETCH, "reason": ""}]:
+            failed = [e for e in latest if e.get("stage") != Stage.UNJUDGED]
+            for e in failed or [{"stage": Stage.FETCH, "reason": ""}]:
                 try:
                     stage = Stage(e.get("stage"))
                 except ValueError:
@@ -1969,13 +2049,33 @@ class RemoteState:
             errors.append((Stage.FETCH, tr("last_fetch", time=show_time(last))))
         return errors
 
+    def cf_ai_token(self) -> str | None:
+        """判定は取得の台が行うので、送信の台に Workers AI のトークンは無くてよい。"""
+        try:
+            return read_secret("cf_ai_token")
+        except Exception:
+            return None
+
     def classify(self, db: sqlite3.Connection, clef_cfg: dict) -> tuple[int, int]:
-        """判定前の行を REST で判定し、判定の値を選び出しの前に受け口へ書き戻す（C6）。"""
+        """トークンがあれば、判定前の行を REST で判定し、判定の値を選び出しの前に受け口へ書き戻す（C6）。
+
+        判定前の行が受け口に入るのは、取得の回を --no-classify で動かしたときである。
+        """
         before = [r["id"] for r in db.execute("SELECT id FROM tweets WHERE classified_at IS NULL")]
         if not before:
             return 0, 0
+        token = self.cf_ai_token()
+        if token is None:
+            log(f"Workers AI のトークンが無いので、判定前の {len(before)} 件は判定しない。"
+                "取得の回が --no-classify のままでないかを確かめる")
+            self.notices.append(tr("unjudged_received", count=len(before)))
+            return 0, 0
         try:
-            return classify(db, clef_cfg, rest_clef_runner(clef_cfg, read_secret("cf_ai_token")))
+            done, failed = classify(db, clef_cfg, rest_clef_runner(clef_cfg, token),
+                                    retry_note="この回が号を出すか正常に終わると、次の回の候補にならない")
+            if failed:
+                self.notices.append(tr("classify_failed", count=failed))
+            return done, failed
         finally:
             if not self.dry_run:
                 self.write_back(db, before)
@@ -1998,12 +2098,15 @@ class RemoteState:
 
     def compare_clef(self, clef_cfg: dict) -> None:
         """--dry-run で、受け口の判定済みの3件を REST で判定し直し、値と時間を比べる（#16 の段1）。"""
+        token = self.cf_ai_token()
+        if token is None:
+            return
         rows = [t for t in self.input.get("tweets", []) if t.get("classified_at")][:3]
         if not rows:
             log("Clef の比べ: 受け口に判定済みの行が無い")
             return
         try:
-            runner = rest_clef_runner(clef_cfg, read_secret("cf_ai_token"))
+            runner = rest_clef_runner(clef_cfg, token)
         except Exception as e:
             log(f"Clef の比べ: 始められなかった: {one_line(str(e), 200)}")
             return
@@ -2113,6 +2216,13 @@ def fetch_and_classify(
     受け口を使う送信の回（remote）は取得をせず、受け口から読んだ判定前の行だけを判定する。
     """
     errors = []
+    judges_for_state = args.collect and not args.no_classify and "state" in cfg
+    if judges_for_state:
+        ensure_push_columns(db)
+        since = lookback_since(cfg["summary"])
+        unjudged_query = """SELECT id FROM tweets WHERE classified_at IS NULL AND digest_run IS NULL
+                            AND pushed_at IS NULL AND fetched_at >= ?"""
+        failed_before = frozenset(r["id"] for r in db.execute(unjudged_query, (since,)))
     if not args.no_fetch and remote is None:
         try:
             pages = args.pages or cfg["fetch"]["pages"]
@@ -2126,11 +2236,20 @@ def fetch_and_classify(
     if args.no_classify:
         return errors
     try:
-        stats["classified"], _ = remote.classify(db, cfg["clef"]) if remote else classify(db, cfg["clef"])
+        if remote:
+            stats["classified"], _ = remote.classify(db, cfg["clef"])
+        elif judges_for_state:
+            note = f"次の取得の回で判定し直す（取得から{cfg['summary']['lookback_hours']}時間まで）"
+            stats["classified"], _ = classify(
+                db, cfg["clef"], since=since, failed_before=failed_before, retry_note=note)
+        else:
+            stats["classified"], _ = classify(db, cfg["clef"])
         log(f"Clef判定: {stats['classified']}件")
     except Exception as e:
         traceback.print_exc()
         errors.append((Stage.CLASSIFY, str(e) or type(e).__name__))
+    if judges_for_state:
+        stats["unjudged"] = len(db.execute(unjudged_query, (since,)).fetchall())
     return errors
 
 
@@ -2160,14 +2279,14 @@ def main() -> None:
     parser.add_argument("--issue-preview", type=Path,
                         help="--dry-run で [web] が有効なとき、Web版に送る号の JSON をこのパスに書き出す")
     parser.add_argument("--no-classify", action="store_true",
-                        help="--collect で判定をしない。判定は受け口を使う送信の回（--state remote）が行う")
+                        help="--collect で判定をしない。判定は Workers AI のトークンを持つ --state remote の回が行う")
     parser.add_argument("--min-interval", type=int, metavar="MIN",
                         help="--collect で、最後に取得できてから MIN 分たつまで取得しない。9:45〜10:00 と 19:45〜20:00 の"
                              "最初の取得は飛ばさない")
     parser.add_argument("--wait-network", type=int, metavar="SEC",
                         help="--collect で、取得の前にネットにつながるまで最大 SEC 秒待つ")
     parser.add_argument("--state", choices=("local", "remote"), default="local",
-                        help="remote: 取得をせず、[state] の受け口から行を読んで判定、要約、送信をする")
+                        help="remote: 取得をせず、[state] の受け口から行を読んで要約と送信をする")
     parser.add_argument("--state-baseline", action="store_true",
                         help="切り替えのとき、手元の最後の送信の回を受け口の基準の送信の回として書く")
     parser.add_argument("--state-rollback", action="store_true",
@@ -2231,7 +2350,11 @@ def begin_remote(args: argparse.Namespace, cfg: dict, warn) -> "RemoteState | No
     remote = None
     try:
         remote = RemoteState(cfg, args.dry_run)
-        return remote if remote.begin() else None
+        if remote.begin():
+            return remote
+        if remote.skipped_notice:
+            warn(remote.skipped_notice)
+        return None
     except Exception as e:
         traceback.print_exc()
         errors = [(Stage.STATE, str(e) or type(e).__name__)]
@@ -2266,7 +2389,7 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         if not fetch_is_due(last, datetime.now(TZ), timedelta(minutes=args.min_interval)):
             log(f"最後の取得（{show_time(last.isoformat())}）から {args.min_interval} 分たっていないので、取得しない")
             if "state" in cfg:
-                push_to_state(db, cfg, None)
+                push_to_state(db, cfg, None, args.no_classify)
             return
     if args.wait_network is not None and not args.no_fetch:
         wait_for_network(args.wait_network)
@@ -2286,19 +2409,22 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         if remote:
             remote.finish(status, stats, error, message_ids, stats_line)
 
+    def unjudged() -> list[tuple[Stage, str]]:
+        return [(Stage.UNJUDGED, str(stats["unjudged"]))] if stats.get("unjudged") else []
+
     def fail(errors: list[tuple[Stage, str]]) -> None:
         """この回を失敗として記録し、終了コード 1 で終わる。
 
         送信の回は毎回 Discord に警告を出す。取得だけの回は、失敗が COLLECT_FAIL_WARN_AT 回続いた回にだけ出す。
         """
         if args.collect:
-            finish("collect_failed", error=format_errors(errors))
+            finish("collect_failed", error=format_errors(errors + unjudged()))
             streak = collect_failure_streak(db)
             log(f"取得だけの回が失敗した（{streak}回連続）: {one_line(format_errors(errors), 300)}")
             if streak == COLLECT_FAIL_WARN_AT:
                 warn(tr("collect_streak", streak=streak, errors=describe_errors(errors)))
             if "state" in cfg:
-                push_to_state(db, cfg, run_id)
+                push_to_state(db, cfg, run_id, args.no_classify)
         else:
             finish("failed", error=format_errors(errors))
             warn(warning_line(errors, notices))
@@ -2328,10 +2454,10 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
         if args.collect:
             if errors:
                 fail(errors)
-            finish("collected")
+            finish("collected", error=format_errors(unjudged()) or None)
             log("取得だけの回を終えた（要約と送信はしない）")
             if "state" in cfg:
-                push_to_state(db, cfg, run_id)
+                push_to_state(db, cfg, run_id, args.no_classify)
             return
         if args.no_summary:
             if errors:
@@ -2341,10 +2467,15 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
 
         # ここから先は送信の回。取得や判定に失敗していても、DB にたまっている判定済みの分があれば要約と送信まで進む。
         # dry-run は posted と skipped を書かない。この2つは「前回の送信の回」の境目になるため。
-        candidates = passed[: cfg["summary"]["max_candidates"]]
+        only_old = remote is not None and remote.has_only_old_posts(passed)
+        candidates = [] if only_old else passed[: cfg["summary"]["max_candidates"]]
         if not candidates:
             if remote and not own_errors:
-                skip_remote("not_published_none_passed" if remote.input.get("tweets") else "not_published_no_new")
+                if only_old:
+                    notices.append(tr("held_back", count=len(passed)))
+                    skip_remote("not_published_only_old")
+                else:
+                    skip_remote("not_published_none_passed" if remote.input.get("tweets") else "not_published_no_new")
                 return
             if errors:
                 fail(errors)
