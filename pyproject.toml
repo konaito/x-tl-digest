@@ -5,7 +5,7 @@ description = "A tech-trend newsletter from your X timeline, written for both hu
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "twifork[impersonate]>=2.4.0",
+    "twifork[impersonate]>=2.4.1",
 ]
 
 [tool.pytest.ini_options]
