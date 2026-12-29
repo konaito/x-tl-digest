@@ -330,6 +330,24 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
               data.get("previous_send_started_at") == (data.get("last_send") or {}).get("started_at")
               and data.get("previous_send_started_at") is not None, data.get("previous_send_started_at"))
 
+    def start_send(label: str, slot: datetime) -> vw.Resp:
+        body = {"started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "slot_started_at": slot.isoformat(timespec="seconds")}
+        return rec.fetch(label, "/api/state/sends", method="POST", auth=tokens["state"], auth_kind="state",
+                         body=json.dumps(body).encode())
+
+    last = data.get("last_send") or {}
+    next_slot = datetime.now(timezone.utc) + timedelta(seconds=1)
+    resp = start_send("slot-same", next_slot - timedelta(hours=1))
+    rec.check("8 枠: 同じ枠に posted があれば 409 で、その回が返る",
+              resp.status == 409 and resp.json().get("send", {}).get("id") == last.get("id"), resp.status)
+    resp = start_send("slot-next", next_slot)
+    rec.check("8 枠: 6時間以内の posted があっても、次の枠の回は 201", resp.status == 201, resp.status)
+    running = resp.json().get("send_id")
+    resp = start_send("slot-running", next_slot + timedelta(hours=1))
+    rec.check("8 枠: running があれば、次の枠でも 409",
+              resp.status == 409 and resp.json().get("send", {}).get("id") == running, resp.status)
+
     counts = d1_state_rows(state["web_dir"])
     summary["state_rows"] = counts
     rec.check("受け口の行は専用 D1 にだけ入る（DB の state_* は0行、STATE_DB には行がある）",

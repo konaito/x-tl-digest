@@ -13,6 +13,7 @@
 - `state-send-remote-empty`: 前の送信の回より後に受け口に入った投稿が無いか、判定を通った投稿が無い送信の回は、Discord の1行だけを送り、`skipped`、終了コード0で終わる。`state-local` はこの分岐を動かさない（`uv run --with pytest pytest tests/test_state.py` で確かめる）。
 - `state-collect-laptop`: `--collect --min-interval 30 --wait-network 180`（`launchd/x-tl-digest-laptop-collect.plist`）の歯止めとネットの待ちは、`uv run --with pytest pytest tests/test_laptop.py` で確かめる。
 - `state-recent-send`: 6時間以内に始まった送信の回が `posted` か `running` なら、送信の回は何もせずに終了コード0で終わる。
+- `state-send-slot`: `POST /sends` に `slot_started_at` があると、6時間の決まりの代わりに定刻の枠で断る。決まりは `web/STATE_API.md` の C3 にある。`state-local` は段8で受け口に直接送って確かめる。
 - `state-pending`: 届かなかったメールと号は、受け口の `PUT /pending/{kind}/{key}` に控え、次の送信の回が再送して `DELETE` する。
 - `state-rollback`: `--state-rollback` は、受け口の側が送った行に手元で印を付け、判定の値と控えを手元に写し、`skipped` の回を足す。
 - `state-baseline`: `--state-baseline` は、手元の最後の送信の回を受け口の基準の送信の回にし、受け口の未送信の行を全部送った扱いにする。
@@ -32,7 +33,7 @@ Preconditions:
 
 - **通しで動かす。** `uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run state-local` を実行する。終了コード0で、全部の項目が PASS になる。`--fake-claude` は付けない（付けると引数の誤りで止まる）。
 - **何をしているか。** `web/` の使い捨ての写しを手元の D1 と vite で立て（専用の D1 には `cf d1 migrations apply --local` で当てる）、`.env` に `NEWS_API_TOKEN` と `STATE_API_TOKEN` の乱数を書く。digest.py は別の使い捨てのディレクトリに写し、`config.toml` を置かずに `X_TL_DIGEST_CONFIG` で設定を渡し、`has_keychain` を偽にして秘密を環境変数で渡す。action と同じ形である。Discord、メール送信 API、Workers AI の REST は、台本が 127.0.0.1 に立てるにせものに向ける。号は写しの `/api/issues` に本当に送る。
-- **順番。** 1 取得の回（`--collect --no-classify --no-fetch`）、2 dry-run、3 送信の回、4 重ねて起きた回、5 戻し、6 基準の送信の回、7 `images` つきの投稿を受け口に直接送る。最後に手元の2つの D1 の `state_*` の行数を数える。digest.py が `images` を送って読む往復は、この台本では見ていない。各段の後に `GET /api/state/send-input` を読み、受け口の状態で判定する。
+- **順番。** 1 取得の回（`--collect --no-classify --no-fetch`）、2 dry-run、3 送信の回、4 重ねて起きた回、5 戻し、6 基準の送信の回、7 `images` つきの投稿を受け口に直接送る、8 `slot_started_at` つきの `POST /api/state/sends` を直接送る（同じ枠は409、次の枠は201、`running` があれば409）。最後に手元の2つの D1 の `state_*` の行数を数える。digest.py が `images` を送って読む往復は、この台本では見ていない。各段の後に `GET /api/state/send-input` を読み、受け口の状態で判定する。
 - **認証を見る。** 7口を token なしで叩いて全部 401、`NEWS_API_TOKEN` の値で `send-input` が 401 になる。
 - **送信の回を見る。** `3-send.discord.json` に号が1件あり、見出しの2行目が `取得 1回・4件（新規 4件）→ 判定通過 3件` で始まる。メールは宛先ごとに呼ばれる。にせものが断る宛先には、間隔を空けて3回まで送り直すので、この段は10秒ほどかかる。その後、警告の1行が出て、受け口の控えに `to` が届かなかった宛先だけのメールが入る。受け口には判定を通らなかった1件（カレー）だけが未送信で残り、その行の `p_tech` は書き戻された 0.1 になる。
 

@@ -472,6 +472,82 @@ describe("C3 POST /api/state/sends", () => {
   });
 });
 
+describe("C3 POST /api/state/sends（slot_started_at つき）", () => {
+  const MORNING = "2026-12-20T01:00:00+00:00";
+  const EVENING = "2026-12-20T11:00:00+00:00";
+
+  function startIn(slot: string, at: string) {
+    return start({ started_at: at, slot_started_at: slot }, at);
+  }
+
+  test("10:00 の枠の回が 19:30 に posted になっても、20:00 の枠の回は作れる。2本来ても1本", async () => {
+    const late = await seedSend("posted", "2026-12-20T10:25:00+00:00");
+    const at = shift(EVENING, 5);
+    const results = await Promise.all([startIn(EVENING, at), startIn(EVENING, at)]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await rows("SELECT id, status FROM state_sends ORDER BY id")).toEqual([
+      { id: late, status: "posted" },
+      { id: late + 1, status: "running" },
+    ]);
+  });
+
+  test("同じ枠に posted があれば、6時間より前でも 409", async () => {
+    const id = await seedSend("posted", shift(MORNING, 60));
+    expect(await startIn(MORNING, shift(MORNING, 6 * 3600 + 1800))).toEqual({
+      status: 409,
+      body: { ok: false, error: "recent_send", send: { id, status: "posted", started_at: shift(MORNING, 60) } },
+    });
+  });
+
+  test("枠の始まりちょうどに始まった posted は同じ枠に数える", async () => {
+    await seedSend("posted", EVENING);
+    expect((await startIn(EVENING, shift(EVENING, 60))).status).toBe(409);
+  });
+
+  test("running は枠が違っても 409", async () => {
+    const id = await seedSend("running", shift(EVENING, -30 * 60));
+    expect(await startIn(EVENING, shift(EVENING, 5))).toEqual({
+      status: 409,
+      body: { ok: false, error: "recent_send", send: { id, status: "running", started_at: shift(EVENING, -30 * 60) } },
+    });
+  });
+
+  test("60分を過ぎた running は abandoned になり、同じ枠でも作れる", async () => {
+    const stale = await seedSend("running", shift(EVENING, 60));
+    const result = await startIn(EVENING, shift(EVENING, 62 * 60));
+    expect(result).toEqual({
+      status: 201,
+      body: { ok: true, send_id: stale + 1, abandoned: [{ id: stale, started_at: shift(EVENING, 60) }] },
+    });
+  });
+
+  test("skipped と failed は同じ枠でも数えない", async () => {
+    await seedSend("skipped", shift(EVENING, 60));
+    await seedSend("failed", shift(EVENING, 120));
+    expect((await startIn(EVENING, shift(EVENING, 180))).status).toBe(201);
+  });
+
+  test("遅れた 10:00 の回が 20:00 を越えて起き、20:00 の回も起きたとき、送るのは1回だけ", async () => {
+    const lateAt = shift(EVENING, 10);
+    const first = await startIn(EVENING, lateAt);
+    expect(first.status).toBe(201);
+    await patch(first.body.send_id as number, { status: "posted" });
+    expect(await startIn(EVENING, shift(EVENING, 120))).toEqual({
+      status: 409,
+      body: { ok: false, error: "recent_send", send: { id: first.body.send_id, status: "posted", started_at: lateAt } },
+    });
+  });
+
+  test("slot_started_at はオフセットつきでも UTC にそろえて比べる", async () => {
+    await seedSend("posted", shift(EVENING, -60));
+    expect((await startIn("2026-12-20T20:00:00+09:00", shift(EVENING, 60))).status).toBe(201);
+  });
+
+  test("時刻でない slot_started_at は通さない", () => {
+    expect(parseState(SendsBody, { started_at: NOW, slot_started_at: "10:00" }).ok).toBe(false);
+  });
+});
+
 describe("C4 PATCH /api/state/sends/{id}", () => {
   test("consume は send_id の無い行だけをこの回のものにする", async () => {
     const other = await seedSend("posted", shift(NOW, -7 * 3600));
