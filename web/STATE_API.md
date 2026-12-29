@@ -137,4 +137,4 @@ bunx cf d1 migrations apply 00000000-0000-4000-8000-000000000016 --local --persi
 
 ### 戻し方
 
-マージしたコミットを revert する PR を `main` に入れる。Workers Builds が前の形をデプロイし、受け口は `DB` の `state_*` を読み書きする。`void.config.ts` と `void.lock.json` は一緒に戻す。`STATE_DB` は消さない。`STATE_DB` に入った送信の回の記録は `DB` に移らない。受け口を使う回が本番で動いた後に戻すときは、先に送信の回を止め、同じ投稿を送り直さないかを確かめる。
+マージしたコミットを revert する PR を `main` に入れる。Workers Builds が前の形をデプロイし、受け口は `DB` の `state_*` を読み書きする。`void.config.ts` と `void.lock.json` は一緒に戻す。`STATE_DB` は消さない。`STATE_DB` に入った送信の回の記録は `DB` に移らない。受け口を使う回が本番で動いた後に戻すときは、先に送信の回の Hook を止める。戻した後の受け口は `previous_send_started_at` と `received_at` を返さない。`digest.py` は、`DB` の `state_tweets` の行のうち `send_id` が無く `lookback_hours` 以内のものを全部候補にするので、古い投稿が号に混ざり得る。送信の回を再開する前に、同じ投稿を送り直さないかを確かめる。

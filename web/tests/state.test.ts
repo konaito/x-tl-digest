@@ -165,7 +165,7 @@ describe("要求の例（tests/fixtures/state）", () => {
     expect(result.body).toEqual({
       ok: true,
       now: NOW,
-      tweets: body.tweets.map((row: Record<string, unknown>) => ({ ...row, images: [], received_at: NOW })),
+      tweets: body.tweets.map((row: Record<string, unknown>) => ({ ...row, received_at: NOW })),
       collects: [body.collect],
       last_collected_at: "2026-12-20T00:50:27+00:00",
       last_send: null,
