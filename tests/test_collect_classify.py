@@ -180,16 +180,15 @@ def test_the_send_without_the_token_runs_to_the_end_without_extra_lines(env, no_
     assert "警告" not in header(env) and no_token.ai_calls == []
 
 
-def test_the_send_without_the_token_leaves_unjudged_rows_alone(env, no_token, capsys):
+def test_the_send_without_the_token_says_how_many_unjudged_rows_it_left(env, no_token):
     no_token.add_collect(minutes_ago=1)
     no_token.add_tweet("1")
     no_token.add_tweet("2", classified=False)
 
     assert send(env) == 0
 
-    assert env.summaries == [["1"]] and warnings(env) == []
-    assert "警告" not in header(env) and no_token.unsent() == ["2"]
-    assert "Workers AI のトークンが無い" in capsys.readouterr().out
+    assert env.summaries == [["1"]] and warnings(env) == [] and no_token.unsent() == ["2"]
+    assert "判定前の投稿が1件届いた" in header(env)
 
 
 def test_the_dry_run_without_the_token_says_nothing_about_clef(env, no_token, capsys):

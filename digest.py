@@ -4,7 +4,7 @@ launchd（Linux では cron）から2種類の回を起動する想定。設定�
 
 - 取得だけの回（--collect）: TL を取得して Clef で判定し、DB にためる。要約も送信もしない。
 - 送信の回（フラグなし）: 10:00 と 20:00。自分でも取得と判定を行い、前回の送信の回より後にたまった分を要約して送る。
-- 受け口を使う送信の回（--state remote）: 取得をせず、受け口の行を判定、要約して送る。新しい投稿が無ければ送らない。
+- 受け口を使う送信の回（--state remote）: 取得をせず、受け口の行を要約して送る。判定は取得の台が済ませる。\n  新しい投稿が無ければ送らない。
 """
 
 import argparse
@@ -121,6 +121,7 @@ TEXT = {
         "not_published_no_new": "前の送信の回より後の新しい投稿が無いので、今回は出さなかった",
         "not_published_none_passed": "判定を通った投稿が無いので、今回は出さなかった",
         "not_published_no_trends": "まとめるトレンドが無いので、今回は出さなかった",
+        "unjudged_received": "[警告] 判定前の投稿が{count}件届いた。この台では判定できないので号の候補にしない。取得の台の定期実行を入れ直す",
         "classify_failed": "[警告] Clef の判定に{count}件失敗した",
         "unjudged": "[警告] Clef の判定に失敗して、まだ送れていない投稿が{count}件ある",
         "not_sent_recent": "この回は送らなかった。前の送信の回（{time} に開始）から6時間たっていないと受け口が断った",
@@ -156,6 +157,7 @@ TEXT = {
         "not_published_no_new": "Nothing was published: no new posts since the previous send",
         "not_published_none_passed": "Nothing was published: no post passed the classifier",
         "not_published_no_trends": "Nothing was published: no trend to report",
+        "unjudged_received": "[Warning] Unclassified posts received: {count}. This machine cannot classify them, so they are left out. Reinstall the schedule on the fetching machine",
         "classify_failed": "[Warning] Posts Clef failed to classify: {count}",
         "unjudged": "[Warning] Posts not sent yet because Clef classification failed: {count}",
         "not_sent_recent": "This run sent nothing: the state API refused it because the previous send (started {time}) was less than 6 hours ago",
@@ -2052,7 +2054,9 @@ class RemoteState:
             return 0, 0
         token = self.cf_ai_token()
         if token is None:
-            log(f"Workers AI のトークンが無いので、判定前の {len(before)} 件は判定しない（判定は取得の回が行う）")
+            log(f"Workers AI のトークンが無いので、判定前の {len(before)} 件は判定しない。"
+                "取得の回が --no-classify のままでないかを確かめる")
+            self.notices.append(tr("unjudged_received", count=len(before)))
             return 0, 0
         try:
             done, failed = classify(db, clef_cfg, rest_clef_runner(clef_cfg, token),
@@ -2263,14 +2267,14 @@ def main() -> None:
     parser.add_argument("--issue-preview", type=Path,
                         help="--dry-run で [web] が有効なとき、Web版に送る号の JSON をこのパスに書き出す")
     parser.add_argument("--no-classify", action="store_true",
-                        help="--collect で判定をしない。判定は受け口を使う送信の回（--state remote）が行う")
+                        help="--collect で判定をしない。判定は Workers AI のトークンを持つ --state remote の回が行う")
     parser.add_argument("--min-interval", type=int, metavar="MIN",
                         help="--collect で、最後に取得できてから MIN 分たつまで取得しない。9:45〜10:00 と 19:45〜20:00 の"
                              "最初の取得は飛ばさない")
     parser.add_argument("--wait-network", type=int, metavar="SEC",
                         help="--collect で、取得の前にネットにつながるまで最大 SEC 秒待つ")
     parser.add_argument("--state", choices=("local", "remote"), default="local",
-                        help="remote: 取得をせず、[state] の受け口から行を読んで判定、要約、送信をする")
+                        help="remote: 取得をせず、[state] の受け口から行を読んで要約と送信をする")
     parser.add_argument("--state-baseline", action="store_true",
                         help="切り替えのとき、手元の最後の送信の回を受け口の基準の送信の回として書く")
     parser.add_argument("--state-rollback", action="store_true",
