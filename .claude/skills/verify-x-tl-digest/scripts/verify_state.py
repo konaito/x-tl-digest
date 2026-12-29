@@ -115,6 +115,20 @@ def seed_collect_db(path: Path, schema: str) -> None:
     db.close()
 
 
+def d1_state_rows(web_dir: Path) -> dict:
+    """手元の D1 の sqlite を2つとも開き、state_* の行数を数える。issues の表がある方が公開の号の DB である。"""
+    found = {}
+    for path in (web_dir / ".void").rglob("*.sqlite"):
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "state_tweets" in tables:
+            found["DB" if "issues" in tables else "STATE_DB"] = {
+                t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                for t in ("state_tweets", "state_collects", "state_sends", "state_pending")}
+        db.close()
+    return found
+
+
 def digest_config(repo: Path, state_base: str, stub_base: str) -> dict:
     cfg = tomllib.loads((repo / "config.example.toml").read_text())
     for key in ("language", "timezone", "keychain", "web", "state"):
@@ -299,6 +313,28 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     rec.check("6 受け口: 基準の回で未送信の行が無くなる", data.get("tweets") == [], data)
     rec.check("6 受け口: 最後の送信の回が posted（基準の回）",
               (data.get("last_send") or {}).get("status") == "posted", data.get("last_send"))
+
+    images = ["https://pbs.twimg.com/media/verify-a.jpg", "https://pbs.twimg.com/media/verify-b.jpg"]
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    tweet = {"id": "9001", "author": "verify", "author_name": "verify", "text": "画像つきの投稿", "quoted_text": None,
+             "lang": "ja", "created_at": stamp, "likes": 1, "retweets": 0, "views": 1, "urls": [], "images": images,
+             "fetched_at": stamp, "p_tech": None, "p_worth": None, "importance": None, "classified_at": None}
+    resp = rec.fetch("collects-images", "/api/state/collects", method="POST", auth=tokens["state"], auth_kind="state",
+                     body=json.dumps({"tweets": [tweet]}).encode())
+    rec.check("7 images: POST /collects が 200", resp.status == 200, resp.status)
+    data = send_input("after-images")
+    stored = next((t for t in data.get("tweets", []) if t["id"] == "9001"), {})
+    rec.check("7 images: send-input が配列のまま返す", stored.get("images") == images, stored)
+    rec.check("7 received_at がある", str(stored.get("received_at", "")).endswith("+00:00"), stored)
+    rec.check("7 previous_send_started_at が基準の回の started_at",
+              data.get("previous_send_started_at") == (data.get("last_send") or {}).get("started_at")
+              and data.get("previous_send_started_at") is not None, data.get("previous_send_started_at"))
+
+    counts = d1_state_rows(state["web_dir"])
+    summary["state_rows"] = counts
+    rec.check("受け口の行は専用 D1 にだけ入る（DB の state_* は0行、STATE_DB には行がある）",
+              sorted(counts) == ["DB", "STATE_DB"] and sum(counts["DB"].values()) == 0
+              and all(counts["STATE_DB"][t] > 0 for t in ("state_tweets", "state_collects", "state_sends")), counts)
 
     forbidden = (evid / "forbidden-calls.log").read_text() if (evid / "forbidden-calls.log").exists() else ""
     rec.check("Keychain（security）と cf を一度も呼んでいない", forbidden == "", forbidden)

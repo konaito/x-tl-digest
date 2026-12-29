@@ -2,6 +2,10 @@
 set -euo pipefail
 [[ "${WORKERS_CI:-}" == 1 ]] || exit 1
 [[ "${WORKERS_CI_BRANCH:-}" == main ]] || exit 1
+if grep -q REPLACE_WITH_ void.config.ts; then
+  echo "ERROR void.config.ts に仮の database_id が残っている（STATE_API.md の専用 D1 の節）"
+  exit 1
+fi
 VOID_DEPLOY_RETRIES=2
 VOID_DEPLOY_RETRY_WAIT_SECONDS=150
 log=$(mktemp)

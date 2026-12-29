@@ -1,7 +1,7 @@
-import { db } from "void/db";
 import { z } from "zod";
 
 export const MAX_TWEETS_PER_COLLECT = 200;
+export const MAX_IMAGES_PER_TWEET = 4;
 export const MAX_CONSUME = 1000;
 export const MAX_CLASSIFIED = 200;
 export const SEND_INPUT_TWEETS = 3000;
@@ -17,11 +17,7 @@ export const MAX_LOOKBACK_HOURS = 168;
 export type Problem = { path: string; message: string };
 export type StateResult = { status: 200 | 201 | 404 | 409; body: Record<string, unknown> };
 
-type D1 = Pick<D1Database, "prepare" | "batch">;
-
-function d1(): D1 {
-  return (db as unknown as { $client: D1 }).$client;
-}
+export type StateDb = Pick<D1Database, "prepare" | "batch">;
 
 const TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:(Z)|([+-])(\d{2}):(\d{2}))$/;
 
@@ -81,6 +77,7 @@ const TweetSchema = z.object({
   retweets: z.number().int().nullable(),
   views: z.number().int().nullable(),
   urls: z.array(z.string()),
+  images: z.array(z.url({ protocol: /^https$/, error: "images は https の URL にする" })).max(MAX_IMAGES_PER_TWEET).nullish(),
   fetched_at: time,
   p_tech: z.number().nullable(),
   p_worth: z.number().nullable(),
@@ -200,6 +197,8 @@ type TweetRow = {
   retweets: number | null;
   views: number | null;
   urls: string;
+  images: string | null;
+  received_at: string;
   fetched_at: string;
   p_tech: number | null;
   p_worth: number | null;
@@ -233,6 +232,7 @@ const TWEET_COLUMNS = [
   "retweets",
   "views",
   "urls",
+  "images",
   "fetched_at",
   "p_tech",
   "p_worth",
@@ -240,10 +240,11 @@ const TWEET_COLUMNS = [
   "classified_at",
 ] as const;
 
+const SEND_INPUT_TWEET_COLUMNS = [...TWEET_COLUMNS, "received_at"] as const;
+
 const COLLECT_COLUMNS = ["source", "local_run_id", "started_at", "finished_at", "status", "fetched", "inserted", "classified", "errors"] as const;
 
-export async function receiveCollects(input: CollectsInput, now: string): Promise<StateResult> {
-  const c = d1();
+export async function receiveCollects(c: StateDb, input: CollectsInput, now: string): Promise<StateResult> {
   const statements: D1PreparedStatement[] = [
     c
       .prepare("DELETE FROM state_tweets WHERE id IN (SELECT id FROM state_tweets WHERE fetched_at < ?1 ORDER BY fetched_at LIMIT ?2)")
@@ -252,7 +253,9 @@ export async function receiveCollects(input: CollectsInput, now: string): Promis
   const tweets = input.tweets ?? [];
   const tweetIndex = tweets.length > 0 ? statements.length : -1;
   if (tweets.length > 0) {
-    const rows = JSON.stringify(tweets.map((tweet) => ({ ...tweet, urls: JSON.stringify(tweet.urls) })));
+    const rows = JSON.stringify(
+      tweets.map((tweet) => ({ ...tweet, urls: JSON.stringify(tweet.urls), images: tweet.images ? JSON.stringify(tweet.images) : null })),
+    );
     statements.push(
       c
         .prepare(
@@ -299,12 +302,11 @@ export async function receiveCollects(input: CollectsInput, now: string): Promis
   };
 }
 
-export async function readSendInput(lookbackHours: number, now: string): Promise<StateResult> {
-  const c = d1();
-  const [tweets, collects, lastCollected, lastSend, pending] = await c.batch<Record<string, unknown>>([
+export async function readSendInput(c: StateDb, lookbackHours: number, now: string): Promise<StateResult> {
+  const [tweets, collects, lastCollected, lastSend, previousSend, pending] = await c.batch<Record<string, unknown>>([
     c
       .prepare(
-        `SELECT ${TWEET_COLUMNS.join(", ")} FROM (
+        `SELECT ${SEND_INPUT_TWEET_COLUMNS.join(", ")} FROM (
            SELECT * FROM state_tweets WHERE send_id IS NULL AND fetched_at > ?1
            ORDER BY fetched_at DESC, id DESC LIMIT ?2
          ) ORDER BY fetched_at, id`,
@@ -321,6 +323,7 @@ export async function readSendInput(lookbackHours: number, now: string): Promise
       .bind(SEND_INPUT_COLLECTS),
     c.prepare("SELECT MAX(finished_at) AS at FROM state_collects WHERE status = 'collected'"),
     c.prepare("SELECT id, status, started_at, finished_at FROM state_sends ORDER BY id DESC LIMIT 1"),
+    c.prepare("SELECT MAX(started_at) AS at FROM state_sends WHERE status IN ('posted', 'skipped')"),
     c.prepare(`SELECT kind, "key", body FROM state_pending WHERE rejected IS NULL ORDER BY kind, "key" LIMIT ?1`).bind(SEND_INPUT_PENDING),
   ]);
   return {
@@ -328,10 +331,15 @@ export async function readSendInput(lookbackHours: number, now: string): Promise
     body: {
       ok: true,
       now,
-      tweets: (tweets.results as TweetRow[]).map((row) => ({ ...row, urls: JSON.parse(row.urls) as string[] })),
+      tweets: (tweets.results as TweetRow[]).map((row) => ({
+        ...row,
+        urls: JSON.parse(row.urls) as string[],
+        images: row.images === null ? [] : (JSON.parse(row.images) as string[]),
+      })),
       collects: (collects.results as CollectRow[]).map((row) => ({ ...row, errors: JSON.parse(row.errors) as unknown[] })),
       last_collected_at: (lastCollected.results[0]?.at as string | null | undefined) ?? null,
       last_send: lastSend.results[0] ?? null,
+      previous_send_started_at: (previousSend.results[0]?.at as string | null | undefined) ?? null,
       pending: (pending.results as { kind: string; key: string; body: string }[]).map((row) => ({
         kind: row.kind,
         key: row.key,
@@ -341,8 +349,7 @@ export async function readSendInput(lookbackHours: number, now: string): Promise
   };
 }
 
-export async function startSend(input: SendsInput, now: string): Promise<StateResult> {
-  const c = d1();
+export async function startSend(c: StateDb, input: SendsInput, now: string): Promise<StateResult> {
   const recentSince = shiftTime(now, -RECENT_SEND_HOURS * 3600);
   const abandon = c
     .prepare("UPDATE state_sends SET status = 'abandoned' WHERE status = 'running' AND started_at < ?1 RETURNING id, started_at")
@@ -392,8 +399,7 @@ function sendValues(input: SendPatchInput): [string, unknown][] {
   return values;
 }
 
-export async function patchSend(id: number, input: SendPatchInput): Promise<StateResult> {
-  const c = d1();
+export async function patchSend(c: StateDb, id: number, input: SendPatchInput): Promise<StateResult> {
   const statements: D1PreparedStatement[] = [c.prepare("SELECT id, status, started_at FROM state_sends WHERE id = ?1").bind(id)];
   const consumeIndex = input.consume ? statements.length : -1;
   if (input.consume) {
@@ -439,8 +445,8 @@ export async function patchSend(id: number, input: SendPatchInput): Promise<Stat
   return { status: 409, body: { ok: false, error: "send_closed", send } };
 }
 
-export async function putPending(kind: PendingKind, key: string, input: PendingInput, now: string): Promise<StateResult> {
-  await d1()
+export async function putPending(c: StateDb, kind: PendingKind, key: string, input: PendingInput, now: string): Promise<StateResult> {
+  await c
     .prepare(
       `INSERT INTO state_pending (kind, "key", body, rejected, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
        ON CONFLICT (kind, "key") DO UPDATE SET body = excluded.body, rejected = excluded.rejected, updated_at = excluded.updated_at`,
@@ -450,14 +456,14 @@ export async function putPending(kind: PendingKind, key: string, input: PendingI
   return { status: 200, body: { ok: true } };
 }
 
-export async function deletePending(kind: PendingKind, key: string): Promise<StateResult> {
-  await d1().prepare(`DELETE FROM state_pending WHERE kind = ?1 AND "key" = ?2`).bind(kind, key).run();
+export async function deletePending(c: StateDb, kind: PendingKind, key: string): Promise<StateResult> {
+  await c.prepare(`DELETE FROM state_pending WHERE kind = ?1 AND "key" = ?2`).bind(kind, key).run();
   return { status: 200, body: { ok: true } };
 }
 
-export async function writeClassified(input: ClassifiedInput): Promise<StateResult> {
+export async function writeClassified(c: StateDb, input: ClassifiedInput): Promise<StateResult> {
   if (input.classified.length === 0) return { status: 200, body: { ok: true, updated: 0 } };
-  const result = await d1()
+  const result = await c
     .prepare(
       `UPDATE state_tweets
        SET p_tech = j.p_tech, p_worth = j.p_worth, importance = j.importance, classified_at = j.classified_at

@@ -29,3 +29,8 @@ export async function readStateBody<S extends z.ZodType>(
   const parsed = parseState(schema, input);
   return parsed.ok ? parsed : { ok: false, ...invalid(parsed.problems) };
 }
+
+export function requireStateDb(env: { STATE_DB?: D1Database }): D1Database {
+  if (!env.STATE_DB) throw new Error("状態の受け口の D1（binding STATE_DB）が無い");
+  return env.STATE_DB;
+}

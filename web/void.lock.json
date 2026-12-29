@@ -12,7 +12,22 @@
     ],
     "observability": {
       "enabled": true
-    }
+    },
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "x-tl-digest-news-db",
+        "database_id": "973b2c64-14b3-410a-865e-5c33e34b740e",
+        "migrations_dir": "./db/migrations"
+      },
+      {
+        "binding": "STATE_DB",
+        "database_name": "x-tl-digest-state-db",
+        "database_id": "REPLACE_WITH_X_TL_DIGEST_STATE_DB_ID",
+        "preview_database_id": "00000000-0000-4000-8000-000000000016",
+        "migrations_dir": "./state-db/migrations"
+      }
+    ]
   },
   "resolved": {
     "name": "x-tl-digest-news",
@@ -27,15 +42,22 @@
     "observability": {
       "enabled": true
     },
-    "account_id": "9b67e2ec0e2cf3359289e1fc860d3777",
     "d1_databases": [
       {
         "binding": "DB",
         "database_name": "x-tl-digest-news-db",
         "database_id": "973b2c64-14b3-410a-865e-5c33e34b740e",
         "migrations_dir": "./db/migrations"
+      },
+      {
+        "binding": "STATE_DB",
+        "database_name": "x-tl-digest-state-db",
+        "database_id": "REPLACE_WITH_X_TL_DIGEST_STATE_DB_ID",
+        "migrations_dir": "./state-db/migrations",
+        "preview_database_id": "00000000-0000-4000-8000-000000000016"
       }
-    ]
+    ],
+    "account_id": "9b67e2ec0e2cf3359289e1fc860d3777"
   },
-  "text": "{\n  \"name\": \"x-tl-digest-news\",\n  \"workers_dev\": false,\n  \"preview_urls\": false,\n  \"routes\": [\n    {\n      \"pattern\": \"news.konaito.com\",\n      \"custom_domain\": true\n    }\n  ],\n  \"observability\": {\n    \"enabled\": true\n  },\n  \"account_id\": \"9b67e2ec0e2cf3359289e1fc860d3777\",\n  \"d1_databases\": [\n    {\n      \"binding\": \"DB\",\n      \"database_name\": \"x-tl-digest-news-db\",\n      \"database_id\": \"973b2c64-14b3-410a-865e-5c33e34b740e\",\n      \"migrations_dir\": \"./db/migrations\"\n    }\n  ]\n}\n"
+  "text": "{\n  \"name\": \"x-tl-digest-news\",\n  \"workers_dev\": false,\n  \"preview_urls\": false,\n  \"routes\": [\n    {\n      \"pattern\": \"news.konaito.com\",\n      \"custom_domain\": true\n    }\n  ],\n  \"observability\": {\n    \"enabled\": true\n  },\n  \"d1_databases\": [\n    {\n      \"binding\": \"DB\",\n      \"database_name\": \"x-tl-digest-news-db\",\n      \"database_id\": \"973b2c64-14b3-410a-865e-5c33e34b740e\",\n      \"migrations_dir\": \"./db/migrations\"\n    },\n    {\n      \"binding\": \"STATE_DB\",\n      \"database_name\": \"x-tl-digest-state-db\",\n      \"database_id\": \"REPLACE_WITH_X_TL_DIGEST_STATE_DB_ID\",\n      \"migrations_dir\": \"./state-db/migrations\",\n      \"preview_database_id\": \"00000000-0000-4000-8000-000000000016\"\n    }\n  ],\n  \"account_id\": \"9b67e2ec0e2cf3359289e1fc860d3777\"\n}\n"
 }

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { createTestEnv, type TestEnv } from "void/testing";
 import type { z } from "zod";
 import {
@@ -24,19 +25,38 @@ import {
   startSend,
   writeClassified,
 } from "../src/state";
+import { requireStateDb } from "../src/state-http";
+import config from "../void.config";
 
 const NOW = "2026-12-20T01:00:03+00:00";
 const FIXTURES = join(import.meta.dir, "fixtures", "state");
 
+const MIGRATIONS = join(import.meta.dir, "..", "state-db", "migrations");
+const STATE_TABLES = ["state_tweets", "state_collects", "state_sends", "state_pending"];
+
 let t: TestEnv;
+let miniflare: Miniflare;
+let stateDb: D1Database;
 beforeAll(async () => {
   t = await createTestEnv();
+  miniflare = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default {}", d1Databases: ["STATE_DB"] }));
+  stateDb = (await miniflare.getD1Database("STATE_DB")) as unknown as D1Database;
+  for (const file of readdirSync(MIGRATIONS).sort()) {
+    const statements = readFileSync(join(MIGRATIONS, file), "utf8").split("--> statement-breakpoint");
+    await stateDb.batch(statements.map((statement) => stateDb.prepare(statement.trim())));
+  }
 });
-beforeEach(() => t.reset());
-afterAll(() => t.dispose());
+beforeEach(async () => {
+  await t.reset();
+  await stateDb.batch([...STATE_TABLES, "sqlite_sequence"].map((table) => stateDb.prepare(`DELETE FROM ${table}`)));
+});
+afterAll(async () => {
+  await t.dispose();
+  await miniflare.dispose();
+});
 
 function database(): D1Database {
-  return t.env.DB as D1Database;
+  return stateDb;
 }
 
 function fixture(name: string): any {
@@ -113,19 +133,19 @@ async function seedSend(status: string, startedAt: string): Promise<number> {
 }
 
 async function receive(body: unknown, now = NOW) {
-  return t.run(() => receiveCollects(valid(CollectsBody, body), now));
+  return receiveCollects(database(), valid(CollectsBody, body), now);
 }
 
 async function sendInput(lookback = 36, now = NOW) {
-  return t.run(() => readSendInput(lookback, now));
+  return readSendInput(database(), lookback, now);
 }
 
 async function start(body: unknown, now = NOW) {
-  return t.run(() => startSend(valid(SendsBody, body), now));
+  return startSend(database(), valid(SendsBody, body), now);
 }
 
 async function patch(id: number, body: unknown) {
-  return t.run(() => patchSend(id, valid(SendPatchBody, body)));
+  return patchSend(database(), id, valid(SendPatchBody, body));
 }
 
 describe("要求の例（tests/fixtures/state）", () => {
@@ -145,10 +165,11 @@ describe("要求の例（tests/fixtures/state）", () => {
     expect(result.body).toEqual({
       ok: true,
       now: NOW,
-      tweets: body.tweets,
+      tweets: body.tweets.map((row: Record<string, unknown>) => ({ ...row, images: [], received_at: NOW })),
       collects: [body.collect],
       last_collected_at: "2026-12-20T00:50:27+00:00",
       last_send: null,
+      previous_send_started_at: null,
       pending: [],
     });
   });
@@ -167,14 +188,14 @@ describe("要求の例（tests/fixtures/state）", () => {
     await receive(fixture("c1-collects"));
     const started = await start(fixture("c3-start"));
     expect(started).toEqual({ status: 201, body: { ok: true, send_id: 1, abandoned: [] } });
-    expect(await t.run(() => writeClassified(valid(ClassifiedBody, fixture("c6-classified"))))).toEqual({
+    expect(await writeClassified(database(), valid(ClassifiedBody, fixture("c6-classified")))).toEqual({
       status: 200,
       body: { ok: true, updated: 1 },
     });
     expect(await patch(1, fixture("c4-consume"))).toEqual({ status: 200, body: { ok: true, consumed: 2 } });
     expect(await patch(1, fixture("c4-finish"))).toEqual({ status: 200, body: { ok: true } });
     expect(await patch(1, fixture("c4-error-only"))).toEqual({ status: 200, body: { ok: true } });
-    expect(await t.run(() => putPending("mail", "20261220-100105", valid(PendingBody, fixture("c5-mail")), NOW))).toEqual({
+    expect(await putPending(database(), "mail", "20261220-100105", valid(PendingBody, fixture("c5-mail")), NOW)).toEqual({
       status: 200,
       body: { ok: true },
     });
@@ -228,7 +249,7 @@ describe("時刻", () => {
     expect(c).toEqual({ started_at: "2026-12-20T00:50:00+00:00", finished_at: "2026-12-20T00:50:27+00:00" });
     expect((await start({ started_at: "2026-12-20T10:00:02.000+09:00" })).status).toBe(201);
     expect(await patch(1, { status: "posted", finished_at: "2026-12-20T01:01:15.123Z" })).toEqual({ status: 200, body: { ok: true } });
-    await t.run(() => writeClassified(valid(ClassifiedBody, { classified: [] })));
+    await writeClassified(database(), valid(ClassifiedBody, { classified: [] }));
     const result = await sendInput();
     expect(result.body.last_send).toEqual({
       id: 1,
@@ -361,7 +382,7 @@ describe("C2 GET /api/state/send-input", () => {
 
   test("pending は rejected の無い控えを kind、key の順に返す", async () => {
     const put = (kind: "mail" | "web", key: string, rejected: string | null) =>
-      t.run(() => putPending(kind, key, valid(PendingBody, { body: { key }, rejected }), NOW));
+      putPending(database(), kind, key, valid(PendingBody, { body: { key }, rejected }), NOW);
     await put("web", "2026-12-19-2000", null);
     await put("mail", "20261219-200105", null);
     await put("mail", "20261219-100105", null);
@@ -569,8 +590,8 @@ describe("C4 PATCH /api/state/sends/{id}", () => {
 });
 
 describe("C5 PUT・DELETE /api/state/pending/{kind}/{key}", () => {
-  const put = (kind: "mail" | "web", key: string, body: unknown) => t.run(() => putPending(kind, key, valid(PendingBody, body), NOW));
-  const del = (kind: "mail" | "web", key: string) => t.run(() => deletePending(kind, key));
+  const put = (kind: "mail" | "web", key: string, body: unknown) => putPending(database(), kind, key, valid(PendingBody, body), NOW);
+  const del = (kind: "mail" | "web", key: string) => deletePending(database(), kind, key);
 
   test("PUT は同じ kind と key を上書きし、body の中身は検査しない", async () => {
     await put("mail", "20261220-100105", fixture("c5-mail"));
@@ -609,7 +630,7 @@ describe("C5 PUT・DELETE /api/state/pending/{kind}/{key}", () => {
 });
 
 describe("C6 PATCH /api/state/tweets", () => {
-  const classify = (body: unknown) => t.run(() => writeClassified(valid(ClassifiedBody, body)));
+  const classify = (body: unknown) => writeClassified(database(), valid(ClassifiedBody, body));
   const item = (id: string, importance = 0.5) => ({ id, p_tech: 0.9, p_worth: 0.6, importance, classified_at: "2026-12-20T10:00:40+09:00" });
 
   test("classified_at が null の行だけを書き換える", async () => {
@@ -629,5 +650,87 @@ describe("C6 PATCH /api/state/tweets", () => {
     await seedTweets(ids.map((id) => ({ id, fetched_at: NOW })));
     expect(await classify({ classified: ids.map((id) => item(id)) })).toEqual({ status: 200, body: { ok: true, updated: 200 } });
     expect(parseState(ClassifiedBody, { classified: [...ids, "201"].map((id) => item(id)) }).ok).toBe(false);
+  });
+});
+
+describe("専用の D1", () => {
+  const counts = async (database: D1Database) =>
+    Promise.all(STATE_TABLES.map(async (table) => (await database.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())?.n));
+
+  test("受け口の行は STATE_DB にだけ入り、DB の state_* は増えない", async () => {
+    await receive(fixture("c1-collects"));
+    await start(fixture("c3-start"));
+    await putPending(database(), "mail", "20261220-100105", valid(PendingBody, fixture("c5-mail")), NOW);
+    expect(await counts(database())).toEqual([2, 1, 1, 1]);
+    expect(await counts(t.env.DB as D1Database)).toEqual([0, 0, 0, 0]);
+  });
+
+  test("STATE_DB の binding が無ければ、DB に戻らず失敗する", () => {
+    expect(() => requireStateDb({})).toThrow("STATE_DB");
+    expect(() => requireStateDb({ DB: t.env.DB } as { STATE_DB?: D1Database })).toThrow("STATE_DB");
+  });
+
+  test("void.config.ts と void.lock.json は、号の DB を ID ごと残して STATE_DB を足す", () => {
+    const lock = JSON.parse(readFileSync(join(import.meta.dir, "..", "void.lock.json"), "utf8"));
+    const issuesDb = {
+      binding: "DB",
+      database_name: "x-tl-digest-news-db",
+      database_id: "973b2c64-14b3-410a-865e-5c33e34b740e",
+      migrations_dir: "./db/migrations",
+    };
+    for (const databases of [config.cloudflare?.d1_databases, lock.resolved.d1_databases]) {
+      expect(databases?.[0]).toEqual(issuesDb);
+      expect(databases?.map((entry: { binding: string }) => entry.binding)).toEqual(["DB", "STATE_DB"]);
+      expect(databases?.[1]).toMatchObject({ database_name: "x-tl-digest-state-db", migrations_dir: "./state-db/migrations" });
+    }
+  });
+});
+
+describe("images と、C2 の足した項目", () => {
+  const images = ["https://pbs.twimg.com/media/a.jpg", "https://pbs.twimg.com/media/b.jpg"];
+
+  test("images は C1 から C2 まで配列で往復し、省略と null は空の配列で返る", async () => {
+    await receive({
+      tweets: [
+        tweet("1", "2026-12-20T00:00:00+00:00", { images }),
+        tweet("2", "2026-12-20T00:00:01+00:00"),
+        tweet("3", "2026-12-20T00:00:02+00:00", { images: null }),
+        tweet("4", "2026-12-20T00:00:03+00:00", { images: [] }),
+      ],
+    });
+    const result = await sendInput();
+    expect((result.body.tweets as { images: string[] }[]).map((row) => row.images)).toEqual([images, [], [], []]);
+    const [stored] = await rows("SELECT images FROM state_tweets WHERE id = '1'");
+    expect(stored.images).toBe(JSON.stringify(images));
+  });
+
+  test("images は https の URL で4件まで", () => {
+    const check = (value: unknown) => parseState(CollectsBody, { tweets: [tweet("1", NOW, { images: value })] }).ok;
+    expect(check(Array(4).fill(images[0]))).toBe(true);
+    expect(check(Array(5).fill(images[0]))).toBe(false);
+    expect(check(["http://pbs.twimg.com/media/a.jpg"])).toBe(false);
+    expect(check(["a.jpg"])).toBe(false);
+    expect(check("https://pbs.twimg.com/media/a.jpg")).toBe(false);
+  });
+
+  test("received_at は行が入った時刻で、送り直しても変わらない", async () => {
+    const row = tweet("1", "2026-12-20T00:00:00+00:00");
+    await receive({ tweets: [row] }, "2026-12-20T00:10:00+00:00");
+    await receive({ tweets: [row] }, "2026-12-20T00:20:00+00:00");
+    const result = await sendInput();
+    expect((result.body.tweets as { received_at: string }[])[0].received_at).toBe("2026-12-20T00:10:00+00:00");
+  });
+
+  test("previous_send_started_at は posted か skipped の回のいちばん新しい started_at", async () => {
+    expect((await sendInput()).body.previous_send_started_at).toBeNull();
+    await seedSend("running", "2026-12-20T00:59:00+00:00");
+    await seedSend("failed", "2026-12-20T00:58:00+00:00");
+    await seedSend("abandoned", "2026-12-20T00:57:00+00:00");
+    expect((await sendInput()).body.previous_send_started_at).toBeNull();
+    await seedSend("skipped", "2026-12-19T23:00:00+00:00");
+    await seedSend("posted", "2026-12-19T11:00:00+00:00");
+    expect((await sendInput()).body.previous_send_started_at).toBe("2026-12-19T23:00:00+00:00");
+    await seedSend("posted", "2026-12-20T00:00:00+00:00");
+    expect((await sendInput()).body.previous_send_started_at).toBe("2026-12-20T00:00:00+00:00");
   });
 });
