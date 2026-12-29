@@ -119,6 +119,7 @@ TEXT = {
         "not_published_no_new": "前の送信の回より後の新しい投稿が無いので、今回は出さなかった",
         "not_published_none_passed": "判定を通った投稿が無いので、今回は出さなかった",
         "not_published_no_trends": "まとめるトレンドが無いので、今回は出さなかった",
+        "not_sent_recent": "この回は送らなかった。前の送信の回（{time} に開始）から6時間たっていないと受け口が断った",
         "limit_reached": "利用上限に当たった。いつもの認証: {login}。予備の認証: {fallback}",
         "limit_until": "{time} に戻る",
         "limit_unknown": "リセット時刻は読めず、{time} より後に試し直す",
@@ -151,6 +152,7 @@ TEXT = {
         "not_published_no_new": "Nothing was published: no new posts since the previous send",
         "not_published_none_passed": "Nothing was published: no post passed the classifier",
         "not_published_no_trends": "Nothing was published: no trend to report",
+        "not_sent_recent": "This run sent nothing: the state API refused it because the previous send (started {time}) was less than 6 hours ago",
         "limit_reached": "Usage limit reached. Usual login: {login}. Fallback login: {fallback}",
         "limit_until": "back at {time}",
         "limit_unknown": "reset time unreadable, will try again after {time}",
@@ -417,6 +419,10 @@ def apply_settings(cfg: dict) -> None:
         sys.exit("config.toml の [web] が enabled = true なのに endpoint が空")
     if "state" in cfg and not cfg["state"].get("endpoint"):
         sys.exit("config.toml の [state] に endpoint が無い")
+    send_times = cfg.get("state", {}).get("send_times", list(DEFAULT_SEND_TIMES))
+    if not (isinstance(send_times, list) and send_times and all(
+            isinstance(t, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t) for t in send_times)):
+        sys.exit(f'config.toml の [state] send_times は ["10:00", "20:00"] の形にする: {send_times!r}')
     LANGUAGE, TZ = language, tz
     KEYCHAIN_ACCOUNT = cfg.get("keychain_account") or os.environ.get("USER", "")
     KEYCHAIN_SERVICES = DEFAULT_KEYCHAIN_SERVICES | services
@@ -1651,10 +1657,23 @@ STATE_INPUT_MAX_TWEETS = 3000
 STATE_REASON_MAX = 2000
 DEFAULT_STATE_SOURCE = "collect"
 DEFAULT_STALE_HOURS = 3
+# 送信の回の定刻（timezone の時刻）。observation の Hook の時刻とそろえる。
+DEFAULT_SEND_TIMES = ("10:00", "20:00")
 STATE_TWEET_KEYS = (
     "id", "author", "author_name", "text", "quoted_text", "lang", "created_at", "likes", "retweets", "views",
     "urls", "images", "fetched_at", "p_tech", "p_worth", "importance", "classified_at",
 )
+
+
+def send_slot_start(now: datetime, send_times) -> datetime:
+    """now 以前でいちばん近い定刻を返す。受け口はこの時刻より後の送信の回があれば、重ねて起きた回として断る。"""
+    local = now.astimezone(TZ)
+    slots = [
+        local.replace(hour=int(value[:2]), minute=int(value[3:]), second=0, microsecond=0) - timedelta(days=days)
+        for value in send_times
+        for days in (0, 1)
+    ]
+    return max(slot for slot in slots if slot <= local)
 
 
 def parse_json(raw: str):
@@ -1891,18 +1910,31 @@ class RemoteState:
         self.send_id: int | None = None
         self.posted = False
         self.notices: list[str] = []
+        self.skipped_notice: str | None = None
         self.input: dict = {}
 
     def begin(self) -> bool:
-        """送信の回を受け口に作り（C3）、入力を読む（C2）。重ねて起きた回なら False を返す。"""
+        """送信の回を受け口に作り（C3）、入力を読む（C2）。受け口が recent_send で断った回なら False を返す。
+
+        断った相手がこの定刻の送信の回なら、二重に起きただけである。前の定刻の回なら、この定刻の分は出ないので
+        skipped_notice に知らせの文を入れる。
+        """
         if not self.dry_run:
+            started_at = now_iso()
+            slot = send_slot_start(datetime.fromisoformat(started_at),
+                                   self.cfg["state"].get("send_times", DEFAULT_SEND_TIMES))
+            body = {"started_at": started_at,
+                    "slot_started_at": slot.astimezone(timezone.utc).isoformat(timespec="seconds")}
             try:
-                result = self.api.call("POST", "/sends", {"started_at": now_iso()})
+                result = self.api.call("POST", "/sends", body)
             except StateError as e:
                 if e.status == 409 and isinstance(e.data, dict) and e.data.get("error") == "recent_send":
                     send = e.data.get("send") or {}
-                    log(f"6時間以内に始まった送信の回がある（id {send.get('id')}、{send.get('status')}、"
+                    log(f"受け口が送信の回を断った（前の回は id {send.get('id')}、{send.get('status')}、"
                         f"{send.get('started_at')} に開始）ので、この回は何もせずに終える")
+                    other = send.get("started_at")
+                    if send.get("status") != "running" and other and datetime.fromisoformat(other) < slot:
+                        self.skipped_notice = tr("not_sent_recent", time=show_time(other))
                     return False
                 raise
             self.send_id = result["send_id"]
@@ -2231,7 +2263,11 @@ def begin_remote(args: argparse.Namespace, cfg: dict, warn) -> "RemoteState | No
     remote = None
     try:
         remote = RemoteState(cfg, args.dry_run)
-        return remote if remote.begin() else None
+        if remote.begin():
+            return remote
+        if remote.skipped_notice:
+            warn(remote.skipped_notice)
+        return None
     except Exception as e:
         traceback.print_exc()
         errors = [(Stage.STATE, str(e) or type(e).__name__)]

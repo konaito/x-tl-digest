@@ -38,6 +38,8 @@ class FakeState:
         self.failures: dict[str, list[int]] = {}
         # 真なら、previous_send_started_at と received_at を返さない古い受け口になる。
         self.legacy = False
+        # 真なら、slot_started_at を見ずに6時間の決まりで断る古い受け口になる。
+        self.old_send_rule = False
 
     def now(self) -> datetime:
         return digest.datetime.now(timezone.utc).replace(microsecond=0)
@@ -176,8 +178,14 @@ class FakeState:
                 if t["send_id"] is None:
                     t["send_id"] = send["id"]
             return {"ok": True, "send_id": send["id"], "abandoned": abandoned}
+        slot = None if self.old_send_rule else body.get("slot_started_at")
         for s in reversed(self.sends):
-            if s["status"] in ("posted", "running") and parse(s["started_at"]) > now - timedelta(hours=6):
+            if slot is None:
+                blocked = s["status"] in ("posted", "running") and parse(s["started_at"]) > now - timedelta(hours=6)
+            else:
+                blocked = s["status"] == "running" or (
+                    s["status"] == "posted" and parse(s["started_at"]) >= parse(slot))
+            if blocked:
                 raise digest.StateError("状態の受け口が HTTP 409", 409, {
                     "ok": False, "error": "recent_send",
                     "send": {"id": s["id"], "status": s["status"], "started_at": s["started_at"]},

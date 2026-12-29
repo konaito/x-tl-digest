@@ -33,7 +33,9 @@ def header(env) -> str:
 
 
 def enable_state(env) -> None:
-    env.cfg["state"] = {"endpoint": ENDPOINT, "source": "mac-mini"}
+    # 定刻を試験の時刻の3時間前に置く。何分前の送信の回がこの定刻より前か後かを、流す時刻で変えないため。
+    slot = digest.datetime.now(digest.JST) - timedelta(hours=3)
+    env.cfg["state"] = {"endpoint": ENDPOINT, "source": "mac-mini", "send_times": [f"{slot:%H:%M}"]}
     env.cfg["clef"]["account_id"] = "test-account"
 
 
