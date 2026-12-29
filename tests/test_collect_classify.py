@@ -34,7 +34,16 @@ def send(env) -> int:
     return env.run("--state", "remote")
 
 
-def test_a_post_that_failed_is_judged_again_and_reaches_the_next_issue(env, state, clef):  # noqa: F811
+def move_send_after_the_fetched_posts(state) -> None:  # noqa: F811
+    """試験は取得と送信が同じ秒に起きるので、投稿の取得、前の送信の回、受け口に入る順の時刻に並べ直す。"""
+    for row in state.tweets.values():
+        row["fetched_at"] = iso(state.now() - timedelta(hours=11))
+        row["received_at"] = iso(state.now() - timedelta(hours=11))
+    state.sends[-1]["started_at"] = iso(state.now() - timedelta(hours=10))
+
+
+def fail_then_judge_after_a_send(env, state, clef) -> None:  # noqa: F811
+    """投稿1は判定を通らず、投稿2は判定に失敗したまま送信の回が過ぎ、その後の取得の回で通る。"""
     clef.broken = {"2"}
     env.reject = {"1"}
     assert collect(env, 1, 2) == 0
@@ -43,14 +52,58 @@ def test_a_post_that_failed_is_judged_again_and_reaches_the_next_issue(env, stat
     assert send(env) == 0
     (line,) = warnings(env)
     assert "出さなかった" in line and "まだ送れていない投稿が1件" in line and "\n" not in line
+    move_send_after_the_fetched_posts(state)
 
+    env.execute("UPDATE tweets SET fetched_at = ? WHERE id = '2'", iso(state.now() - timedelta(hours=11)))
     clef.broken = set()
     assert collect(env) == 0
     assert state.tweets["2"]["p_tech"] == 0.9
+    env.discord.clear()
 
-    state.sends.clear()
+
+def test_posts_judged_late_do_not_make_an_issue_by_themselves(env, state, clef):  # noqa: F811
+    fail_then_judge_after_a_send(env, state, clef)
+
     assert send(env) == 0
-    assert env.summaries == [["2"]] and state.unsent() == ["1"]
+
+    assert env.summaries == [] and digests(env) == []
+    (line,) = warnings(env)
+    assert "出さなかった" in line and "号に入れなかった投稿が1件" in line and "\n" not in line
+    assert state.sends[-1]["status"] == "skipped"
+
+
+def test_posts_judged_late_join_the_issue_that_has_a_new_post(env, state, clef):  # noqa: F811
+    fail_then_judge_after_a_send(env, state, clef)
+    assert collect(env, 3) == 0
+
+    assert send(env) == 0
+
+    assert [sorted(ids) for ids in env.summaries] == [["2", "3"]] and state.unsent() == ["1"]
+    assert "号に入れなかった" not in header(env)
+
+
+def test_a_new_post_that_did_not_pass_does_not_bring_out_the_late_posts(env, state, clef):  # noqa: F811
+    fail_then_judge_after_a_send(env, state, clef)
+    env.reject = {"1", "3"}
+    assert collect(env, 3) == 0
+
+    assert send(env) == 0
+
+    assert env.summaries == []
+    (line,) = warnings(env)
+    assert "号に入れなかった投稿が1件" in line
+
+
+def test_the_line_that_holds_back_late_posts_still_counts_the_failures(env, state, clef):  # noqa: F811
+    fail_then_judge_after_a_send(env, state, clef)
+    clef.broken = {"4"}
+    env.reject = {"1", "3"}
+    assert collect(env, 3, 4) == 0
+
+    assert send(env) == 0
+
+    (line,) = warnings(env)
+    assert "号に入れなかった投稿が1件" in line and "まだ送れていない投稿が1件" in line and "\n" not in line
 
 
 def test_the_issue_header_counts_the_posts_still_waiting(env, state, clef):  # noqa: F811
@@ -138,21 +191,15 @@ def test_a_collect_that_skips_the_fetch_does_not_push_unjudged_posts(env, state,
 
 
 def test_a_delayed_post_survives_a_send_that_fails(env, state, clef):  # noqa: F811
-    clef.broken = {"2"}
-    env.reject = {"1"}
-    assert collect(env, 1, 2) == 0
-    assert send(env) == 0
-    clef.broken = set()
-    assert collect(env) == 0
-    state.sends[0]["started_at"] = iso(state.now() - timedelta(hours=10))
-    state.tweets["1"]["received_at"] = iso(state.now() - timedelta(hours=11))
+    fail_then_judge_after_a_send(env, state, clef)
+    assert collect(env, 3) == 0
 
     env.summarize_error = True
     assert send(env) == 1
     env.summarize_error = False
     assert send(env) == 0
 
-    assert env.summaries == [["2"], ["2"]] and state.unsent() == ["1"]
+    assert [sorted(ids) for ids in env.summaries] == [["2", "3"], ["2", "3"]] and state.unsent() == ["1"]
 
 
 # --- Workers AI のトークンが無い台（action） ---

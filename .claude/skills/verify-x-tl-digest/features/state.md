@@ -10,7 +10,7 @@
 - `state-collect-push`: `[state]` がある取得の回は、`lookback_hours` 以内に取り、まだ送っていない投稿と、まだ送っていない取得の回の結果を `POST /api/state/collects` に送る。手元の `tweets` と `runs` の `pushed_at` に印が付く。`--no-classify` では判定しない。
 - `state-send-remote`: `--state remote` は `POST /sends`、`GET /send-input`、判定前の行の Workers AI の REST での判定、`PATCH /tweets` での書き戻し、Discord の直前の `PATCH /sends/{id}` の consume、送信、`PATCH /sends/{id}` の posted の順に動く。手元の `data/digest.sqlite` には触らない。
 - `state-send-remote-dry-run`: `--state remote --dry-run` は `GET /send-input` だけを呼び、受け口に何も書かない。Workers AI のトークンがあれば、受け口の判定済みの3件を REST で判定し直し、ログに `Clef の比べ` を出す。
-- `state-send-remote-empty`: 前の送信の回より後に受け口に入った投稿が無いか、判定を通った投稿が無い送信の回は、Discord の1行だけを送り、`skipped`、終了コード0で終わる。`state-local` はこの分岐を動かさない（`uv run --with pytest pytest tests/test_state.py` で確かめる）。
+- `state-send-remote-empty`: 前の送信の回より後に受け口に入った投稿が無いか、判定を通った投稿が無いか、通った投稿が全部前の送信の回より前に取ったものである送信の回は、Discord の1行だけを送り、`skipped`、終了コード0で終わる。`state-local` はこの分岐を動かさない（`uv run --with pytest pytest tests/test_state.py` で確かめる）。
 - `state-collect-laptop`: `--collect --min-interval 30 --wait-network 180`（`launchd/x-tl-digest-laptop-collect.plist`）の歯止めとネットの待ちは、`uv run --with pytest pytest tests/test_laptop.py` で確かめる。
 - `state-recent-send`: 送信の回は直近の定刻（`slot_started_at`）を受け口に送る。受け口が `recent_send` で断ったら終了コード0で終わる。相手が前の定刻の回なら Discord に1行だけ出す。`uv run --with pytest pytest tests/test_send_slot.py` で確かめる。
 - `state-collect-classify`: 判定に失敗した投稿は受け口に送らず、次の取得の回が判定し直す。残っている数は送信の回が Discord に出す。`uv run --with pytest pytest tests/test_collect_classify.py` で確かめる。

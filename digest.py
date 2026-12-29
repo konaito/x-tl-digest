@@ -121,6 +121,8 @@ TEXT = {
         "not_published_no_new": "前の送信の回より後の新しい投稿が無いので、今回は出さなかった",
         "not_published_none_passed": "判定を通った投稿が無いので、今回は出さなかった",
         "not_published_no_trends": "まとめるトレンドが無いので、今回は出さなかった",
+        "not_published_only_old": "前の送信の回より後に取った投稿で判定を通ったものが無いので、今回は出さなかった",
+        "held_back": "判定を通ったのに号に入れなかった投稿が{count}件ある（前の送信の回より前に取った分で、次の号にも入れない）",
         "unjudged_received": "[警告] 判定前の投稿が{count}件届いた。この台では判定できないので号の候補にしない。取得の台の定期実行を入れ直す",
         "classify_failed": "[警告] Clef の判定に{count}件失敗した",
         "unjudged": "[警告] Clef の判定に失敗して、まだ送れていない投稿が{count}件ある",
@@ -157,6 +159,8 @@ TEXT = {
         "not_published_no_new": "Nothing was published: no new posts since the previous send",
         "not_published_none_passed": "Nothing was published: no post passed the classifier",
         "not_published_no_trends": "Nothing was published: no trend to report",
+        "not_published_only_old": "Nothing was published: no post fetched since the previous send passed the classifier",
+        "held_back": "Posts that passed but were left out: {count} (fetched before the previous send; later issues will not include them either)",
         "unjudged_received": "[Warning] Unclassified posts received: {count}. This machine cannot classify them, so they are left out. Reinstall the schedule on the fetching machine",
         "classify_failed": "[Warning] Posts Clef failed to classify: {count}",
         "unjudged": "[Warning] Posts not sent yet because Clef classification failed: {count}",
@@ -1985,6 +1989,14 @@ class RemoteState:
         since = datetime.fromisoformat(boundary)
         self.input["tweets"] = [t for t in tweets if datetime.fromisoformat(t["received_at"]) > since]
 
+    def has_only_old_posts(self, passed: list[sqlite3.Row]) -> bool:
+        """判定を通った投稿が、全部前の送信の回より前に取ったものなら真。遅れて判定できた投稿だけでは号を作らないため。"""
+        boundary = self.input.get("previous_send_started_at")
+        if boundary is None or not passed:
+            return False
+        since = datetime.fromisoformat(boundary)
+        return all(datetime.fromisoformat(r["fetched_at"]) <= since for r in passed)
+
     def load(self, db: sqlite3.Connection) -> None:
         received = len(self.input.get("tweets", []))
         self.keep_new_tweets()
@@ -2455,10 +2467,15 @@ def run(args: argparse.Namespace, cfg: dict, warn) -> None:
 
         # ここから先は送信の回。取得や判定に失敗していても、DB にたまっている判定済みの分があれば要約と送信まで進む。
         # dry-run は posted と skipped を書かない。この2つは「前回の送信の回」の境目になるため。
-        candidates = passed[: cfg["summary"]["max_candidates"]]
+        only_old = remote is not None and remote.has_only_old_posts(passed)
+        candidates = [] if only_old else passed[: cfg["summary"]["max_candidates"]]
         if not candidates:
             if remote and not own_errors:
-                skip_remote("not_published_none_passed" if remote.input.get("tweets") else "not_published_no_new")
+                if only_old:
+                    notices.append(tr("held_back", count=len(passed)))
+                    skip_remote("not_published_only_old")
+                else:
+                    skip_remote("not_published_none_passed" if remote.input.get("tweets") else "not_published_no_new")
                 return
             if errors:
                 fail(errors)

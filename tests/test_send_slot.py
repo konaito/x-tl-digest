@@ -1,6 +1,6 @@
 """受け口を使う送信の回が、定刻より遅れて動いたときと重なったとき（#16）。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -34,7 +34,7 @@ def send_at(env, state, monkeypatch, clock: str, *new_posts: str) -> int:
     set_clock(monkeypatch, jst(clock))
     state.add_collect(minutes_ago=1)
     for tid in new_posts:
-        state.add_tweet(tid)
+        state.add_tweet(tid, fetched_at=iso(state.now() - timedelta(minutes=26)))
     return env.run("--state", "remote")
 
 
