@@ -18,7 +18,7 @@
 | 400 | `invalid` | 形が違う |
 | 401 | `unauthorized` | token が無い、違う、Worker の秘密が無い |
 | 404 | `not_found` | 送信の回の `id` が無いか、数字でない |
-| 409 | `recent_send` | C3 で、6時間以内に始まった `posted` か `running` の送信の回がある |
+| 409 | `recent_send` | C3 で、同じ定刻の回が送ったか、動いている回がある。`slot_started_at` が無いときは、6時間以内に始まった `posted` か `running` の回がある |
 | 409 | `send_closed` | C4 で、送信の回が `running` でなく、書き換えが許されない |
 | 413 | `too_large` | 本文が大きすぎる |
 
@@ -65,10 +65,20 @@ D1 は1つの文に結べる値が100個までである。行の並びを受け�
 
 ## C3 `POST /api/state/sends`
 
-- 本文は `{"started_at": ...}` か、切り替えのときだけ `{"baseline": true, "started_at": ...}` である。
+- 本文は `{"started_at": ..., "slot_started_at": ...}` か、切り替えのときだけ `{"baseline": true, "started_at": ...}` である。
 - 先に、`running` のまま `started_at` から60分を過ぎた送信の回を `abandoned` にして、応答の `abandoned` に入れる。その回が送った扱いにした投稿は、そのままにする。
-- 次に、`started_at` が今から6時間以内で `posted` か `running` の送信の回が無ければ、`running` の送信の回を1件作る。あれば 409 の `recent_send` を返し、本文の `send` にその回の `id`、`status`、`started_at` を入れる。見る処理と作る処理は1つの文にする。同時に2つ来ても、作られるのは1件だけである。
-- `baseline` のときは6時間の決まりを当てない。`posted` の送信の回を1件作り、`send_id` の無い投稿を全部その回のものにする。
+- `slot_started_at` は、この回が属する定刻の始まりである。`digest.py` が計算して送る。省ける。null は 400 の `invalid` になる。
+- 次に、断る理由になる回が無ければ、`running` の送信の回を1件作る。あれば 409 の `recent_send` を返し、本文の `send` にその回の `id`、`status`、`started_at` を入れる。見る処理と作る処理は1つの文にする。同時に2つ来ても、作られるのは1件だけである。
+
+| 本文 | 断る理由になる回 |
+| --- | --- |
+| `slot_started_at` がある | `running` の回と、`started_at` が `slot_started_at` 以後の `posted` の回 |
+| `slot_started_at` が無い | `started_at` が今から6時間以内の `posted` か `running` の回 |
+
+- 前の定刻の回が遅れて `posted` になっても、次の定刻の回は作れる。
+- 定刻を越えて遅れた回は、起きた時点の定刻の回として数える。その定刻の回が後から来ると 409 になる。
+- 該当する回が複数あるときは、`started_at` がいちばん新しい回を `send` に入れる。
+- `baseline` のときはこの決まりを当てない。`posted` の送信の回を1件作り、`send_id` の無い投稿を全部その回のものにする。
 - `baseline` の回と `abandoned` にした回の `finished_at` は null のままにする。
 - 応答は `201 {"ok": true, "send_id": <id>, "abandoned": [{"id": ..., "started_at": ...}]}` である。
 

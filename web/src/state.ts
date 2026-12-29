@@ -105,6 +105,7 @@ export const CollectsBody = z.object({
 export const SendsBody = z.object({
   baseline: z.literal(true).optional(),
   started_at: time,
+  slot_started_at: time.optional(),
 });
 
 export const SendPatchBody = z
@@ -350,7 +351,10 @@ export async function readSendInput(c: StateDb, lookbackHours: number, now: stri
 }
 
 export async function startSend(c: StateDb, input: SendsInput, now: string): Promise<StateResult> {
-  const recentSince = shiftTime(now, -RECENT_SEND_HOURS * 3600);
+  const [blocks, since] =
+    input.slot_started_at === undefined
+      ? ["status IN ('posted', 'running') AND started_at >= ?", shiftTime(now, -RECENT_SEND_HOURS * 3600)]
+      : ["status = 'running' OR (status = 'posted' AND started_at >= ?)", input.slot_started_at];
   const abandon = c
     .prepare("UPDATE state_sends SET status = 'abandoned' WHERE status = 'running' AND started_at < ?1 RETURNING id, started_at")
     .bind(shiftTime(now, -ABANDON_AFTER_MINUTES * 60));
@@ -365,16 +369,14 @@ export async function startSend(c: StateDb, input: SendsInput, now: string): Pro
         c
           .prepare(
             `INSERT INTO state_sends (status, started_at)
-             SELECT 'running', ?1
-             WHERE NOT EXISTS (SELECT 1 FROM state_sends WHERE status IN ('posted', 'running') AND started_at >= ?2)
+             SELECT 'running', ?
+             WHERE NOT EXISTS (SELECT 1 FROM state_sends WHERE ${blocks})
              RETURNING id`,
           )
-          .bind(input.started_at, recentSince),
+          .bind(input.started_at, since),
         c
-          .prepare(
-            "SELECT id, status, started_at FROM state_sends WHERE status IN ('posted', 'running') AND started_at >= ?1 ORDER BY started_at DESC, id DESC LIMIT 1",
-          )
-          .bind(recentSince),
+          .prepare(`SELECT id, status, started_at FROM state_sends WHERE ${blocks} ORDER BY started_at DESC, id DESC LIMIT 1`)
+          .bind(since),
       ];
   const [abandoned, created, recent] = await c.batch<Record<string, unknown>>(statements);
   const abandonedSends = (abandoned.results as { id: number; started_at: string }[])
@@ -383,7 +385,7 @@ export async function startSend(c: StateDb, input: SendsInput, now: string): Pro
   const sendId = created.results[0]?.id as number | undefined;
   if (sendId !== undefined) return { status: 201, body: { ok: true, send_id: sendId, abandoned: abandonedSends } };
   const blocking = recent.results[0] as SendRef | undefined;
-  if (!blocking) throw new Error("送信の回を作れなかったのに、6時間以内の posted か running の回が見つからない");
+  if (!blocking) throw new Error("送信の回を作れなかったのに、断る理由の回が見つからない");
   return { status: 409, body: { ok: false, error: "recent_send", send: blocking } };
 }
 
