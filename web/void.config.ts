@@ -30,7 +30,7 @@ export default defineConfig({
       {
         binding: "STATE_DB",
         database_name: "x-tl-digest-state-db",
-        database_id: "REPLACE_WITH_X_TL_DIGEST_STATE_DB_ID",
+        database_id: "64812ea7-b9d3-4444-9178-585fa3fd53c5",
         preview_database_id: "00000000-0000-4000-8000-000000000016",
         migrations_dir: "./state-db/migrations",
       },
