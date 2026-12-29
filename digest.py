@@ -1298,15 +1298,28 @@ def build_email(
     return subject, "\n".join(text_parts), body_html
 
 
+NON_BMP_RE = re.compile("[\\U00010000-\\U0010FFFF]")
+
+
+def non_bmp_to_refs(body_html: str) -> str:
+    return NON_BMP_RE.sub(lambda m: f"&#x{ord(m[0]):X};", body_html)
+
+
+def non_bmp_to_box(plain: str) -> str:
+    return NON_BMP_RE.sub("\u25a1", plain)
+
+
 def _send_email_once(mail_cfg: dict, to: str, subject: str, body_text: str, body_html: str) -> str:
     """メール送信 API に POST する。成功は {"ok": true, ...}。JSON でない応答や ok が真でない応答は失敗にする。
 
     API は to に1件のアドレスしか受け付けない（mail-api/src/Code.js の validateMail_）。
+    API の先の GmailApp は BMP 外の文字を U+FFFD の並びにするので、ここで除いてから送る（issue #15）。
+    https://developers.google.com/apps-script/samples/automations/mail-merge
     """
-    payload = {"token": read_secret("mail_token"), "to": to,
-               "subject": subject, "html": body_html, "text": body_text}
+    payload = {"token": read_secret("mail_token"), "to": to, "subject": non_bmp_to_box(subject),
+               "html": non_bmp_to_refs(body_html), "text": non_bmp_to_box(body_text)}
     if mail_cfg.get("name"):
-        payload["name"] = mail_cfg["name"]
+        payload["name"] = non_bmp_to_box(mail_cfg["name"])
     req = urllib.request.Request(
         read_secret("mail_url"), data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"}, method="POST",
