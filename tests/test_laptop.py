@@ -121,8 +121,9 @@ def test_laptop_schedule():
 
     assert job["StartCalendarInterval"] == [{"Minute": 0}, {"Hour": 9, "Minute": 50}, {"Hour": 19, "Minute": 50}]
     assert job["RunAtLoad"] is True
-    assert job["ProgramArguments"][-6:] == [
-        "--collect", "--no-classify", "--min-interval", "30", "--wait-network", "180"]
+    assert "--no-classify" not in job["ProgramArguments"], "判定は取得の Mac で行う"
+    assert job["ProgramArguments"][-5:] == [
+        "--collect", "--min-interval", "30", "--wait-network", "180"]
 
 
 @pytest.fixture
