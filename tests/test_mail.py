@@ -1,5 +1,6 @@
 """[mail] to に複数の宛先を書いたときの送信と再送を、メール送信 API の手前まで本物で動かして確かめる。"""
 
+import html
 import json
 import re
 import urllib.error
@@ -165,3 +166,36 @@ def test_pending_keeps_only_the_unsent_recipients_if_the_resend_is_interrupted(a
         digest.resend_pending_emails({"to": [ALICE, BOB]})
 
     assert [p["to"] for p in pending_files()] == [[BOB]]
+
+
+EMOJI_SUBJECT = "朝の号 \U0001F6A8"
+EMOJI_TEXT = "速報 \U0001F6A8 \U00020BB7野家 ✅"
+EMOJI_HTML = '<p title="\U0001F680">速報 \U0001F6A8 \U00020BB7野家 ✅ &amp;</p>'
+
+
+def assert_sent_without_non_bmp(request: dict) -> None:
+    for key in ("subject", "text", "html", "name"):
+        assert max(request[key]) <= "\uffff", key
+    assert request["subject"] == "朝の号 □"
+    assert request["text"] == "速報 □ □野家 ✅"
+    assert request["html"] == '<p title="&#x1F680;">速報 &#x1F6A8; &#x20BB7;野家 ✅ &amp;</p>'
+    assert html.unescape(request["html"]) == html.unescape(EMOJI_HTML)
+
+
+def test_characters_outside_bmp_do_not_reach_the_mail_api(env, api):
+    digest.send_email({"name": "digest \U0001F4F0"}, ALICE, EMOJI_SUBJECT, EMOJI_TEXT, EMOJI_HTML)
+
+    request, = api.requests
+    assert_sent_without_non_bmp(request)
+    assert request["name"] == "digest □"
+
+
+def test_resending_a_saved_mail_converts_it_too(env, api):
+    write_pending("20261114-171500.json", subject=EMOJI_SUBJECT, body_text=EMOJI_TEXT, body_html=EMOJI_HTML,
+                  to=[ALICE], mail_cfg={"name": "digest \U0001F4F0", "to": [ALICE]})
+
+    digest.resend_pending_emails(env.cfg["mail"])
+
+    request, = api.requests
+    assert_sent_without_non_bmp(request)
+    assert pending_files() == []
