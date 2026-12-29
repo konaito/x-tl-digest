@@ -118,6 +118,8 @@ D1 は1つの文に結べる値が100個までである。行の並びを受け�
 
 `web/` で、Cloudflare にログインした状態で行う。`<ACCOUNT_ID>` は `void.lock.json` の `account_id` である。3が済むまで `main` にマージしない。
 
+作者の分は1から3まで済んでいる。`STATE_DB` の ID は `void.config.ts` にあり、`0001_state.sql` は適用済みである。1から3は、自分の分を立てるときに行う。
+
 1. 同じ名前の D1 が無いことを `CLOUDFLARE_ACCOUNT_ID=<ACCOUNT_ID> bunx cf d1 list` で確かめてから作る。`CLOUDFLARE_ACCOUNT_ID=<ACCOUNT_ID> bunx cf d1 create --name x-tl-digest-state-db`。出力の ID を控える。同じ名前の D1 があれば作らず、その ID を使う
 2. `void.config.ts` の `STATE_DB` の `database_id` を控えた ID に替え、`bun run build` を流す。`void.lock.json` の `resolved.d1_databases` で、`DB` の4項目が変わっておらず、`STATE_DB` の `database_id` が新しい ID であることを確かめる。`bun test tests` を流し、2つのファイルを同じコミットに入れる
 3. 当てる。`CLOUDFLARE_ACCOUNT_ID=<ACCOUNT_ID> bunx cf d1 migrations apply <ID> --dir state-db/migrations`。同じ形の `migrations list` で未適用が無いことを確かめる。`CLOUDFLARE_ACCOUNT_ID=<ACCOUNT_ID> bunx cf d1 query <ID> --sql "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"` で4つの表があることを確かめる
