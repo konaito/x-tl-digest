@@ -382,7 +382,7 @@ bunx cf d1 create --name x-tl-digest-state-db    # ID を STATE_DB の database_
 bunx cf d1 migrations apply <STATE_DB の ID> --dir state-db/migrations
 ```
 
-そのうえで手元から1回デプロイし、token を入れる。初回の手元のデプロイは `scripts/deploy-workers-builds.sh` を通らないので、仮の ID が残っていても止まらない。流す前に、2つの ID が自分のものであることを確かめる。
+そのうえで手元から1回デプロイし、token を入れる。初回の手元のデプロイは `scripts/deploy-workers-builds.sh` を通らないので、ID の確認は行われない。流す前に、2つの ID が自分のものであることを確かめる。
 
 ```sh
 cd web

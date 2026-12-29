@@ -384,7 +384,7 @@ bunx cf d1 create --name x-tl-digest-state-db    # put the ID in STATE_DB's data
 bunx cf d1 migrations apply <STATE_DB ID> --dir state-db/migrations
 ```
 
-Then deploy once from your machine and set the token. This first deploy does not go through `scripts/deploy-workers-builds.sh`, so nothing stops it if the placeholder ID is still there. Check that both IDs are yours before you run it.
+Then deploy once from your machine and set the token. This first deploy does not go through `scripts/deploy-workers-builds.sh`, so no ID check happens. Check that both IDs are yours before you run it.
 
 ```sh
 cd web
