@@ -1618,8 +1618,6 @@ CLASSIFY_ATTEMPTS = 3
 CLASSIFY_RETRY_WAIT_SEC = 20
 # 答えの無い要求がこの回数続いたら、残りは間を置いた次の周に回す。
 CLASSIFY_MAX_FAILED_REQUESTS = 3
-# 受け口が送信の回を打ち切るまでの長さ。これより後に付いた判定は、その回より後の回が付けたものである。
-SEND_RUN_MAX = timedelta(minutes=60)
 DEFAULT_STATE_SOURCE = "collect"
 DEFAULT_STALE_HOURS = 3
 # 送信の回の定刻（timezone の時刻）。observation の Hook の時刻とそろえる。
@@ -1893,6 +1891,7 @@ class RemoteState:
         self.notices: list[str] = []
         self.skipped_notice: str | None = None
         self.input: dict = {}
+        self.held_judgements: list[dict] = []
 
     def begin(self) -> bool:
         """送信の回を受け口に作り（C3）、入力を読む（C2）。受け口が recent_send で断った回なら False を返す。
@@ -1935,10 +1934,10 @@ class RemoteState:
         return since is None or datetime.fromisoformat(tweet["received_at"]) > since
 
     def keep_new_tweets(self) -> None:
-        """前の送信の回より後に受け口に入った行と、その回までに判定できなかった行を残す。
+        """前の送信の回より後に受け口に入った行と、判定前の行を残す。
 
-        前の回が判定して号に入れなかった行は落とし、古い投稿で号を埋めない。判定の時刻が前の回の打ち切りより後の行は、
-        後の失敗した回が判定したもので、まだ一度も号の候補になっていないので残す。
+        前の回より前の行の判定は、回が posted か skipped で終わった後にだけ受け口に書く（finish）。判定済みなら、
+        終わった回がすでに候補にした行なので落とし、古い投稿で号を埋めない。
         """
         tweets = self.input.get("tweets", [])
         if "previous_send_started_at" not in self.input or any("received_at" not in t for t in tweets):
@@ -1948,9 +1947,7 @@ class RemoteState:
         if since is None:
             return
         self.input["tweets"] = [
-            t for t in tweets
-            if self.received_after_previous_send(t) or not t.get("classified_at")
-            or datetime.fromisoformat(t["classified_at"]) > since + SEND_RUN_MAX
+            t for t in tweets if self.received_after_previous_send(t) or not t.get("classified_at")
         ]
 
     def has_new_posts(self) -> bool:
@@ -2014,6 +2011,7 @@ class RemoteState:
     def classify(self, db: sqlite3.Connection, clef_cfg: dict) -> tuple[int, str | None]:
         """判定前の行を受け口の Clef（C7）に判定させ、1回の要求ごとに受け口へ書き戻す（C6）。
 
+        前の送信の回から残っている行の値は、ここでは書かずに finish まで持つ。
         返すのは判定できた数と、この回の失敗にする理由。前の送信の回から残っている行だけが失敗しても、理由は返さない。
         毎回の失敗にしないためで、残った数は notices で知らせる。
         """
@@ -2059,7 +2057,8 @@ class RemoteState:
                     db.commit()
                     done += len(answered)
                     if answered and not self.dry_run:
-                        self.write_back(db, list(answered))
+                        self.held_judgements += self.judged_rows(db, [i for i in answered if i in carried])
+                        self.write_back(self.judged_rows(db, [i for i in answered if i not in carried]))
                     failed_requests = 0 if answered else failed_requests + 1
                     if failed_requests >= CLASSIFY_MAX_FAILED_REQUESTS:
                         log(f"判定の要求が{failed_requests}回続けて全部失敗したので、間を置いてから残りを呼ぶ")
@@ -2102,18 +2101,21 @@ class RemoteState:
                 failures[item["id"]] = str(entry.get("error") or "答えの形が違う")
         return answered, failures
 
-    def write_back(self, db: sqlite3.Connection, ids: list[str]) -> None:
+    def judged_rows(self, db: sqlite3.Connection, ids: list[str]) -> list[dict]:
         wanted = set(ids)
-        rows = [
+        return [
             {k: r[k] for k in ("id", "p_tech", "p_worth", "importance", "classified_at")}
             for r in db.execute("SELECT * FROM tweets WHERE classified_at IS NOT NULL")
             if r["id"] in wanted
         ]
-        try:
-            self.api.call("PATCH", "/tweets", {"classified": rows})
-        except Exception as e:
-            traceback.print_exc()
-            log(f"判定の値を受け口に書き戻せなかった: {one_line(str(e), 200)}")
+
+    def write_back(self, rows: list[dict]) -> None:
+        for i in range(0, len(rows), STATE_WRITE_BATCH):
+            try:
+                self.api.call("PATCH", "/tweets", {"classified": rows[i:i + STATE_WRITE_BATCH]})
+            except Exception as e:
+                traceback.print_exc()
+                log(f"判定の値を受け口に書き戻せなかった: {one_line(str(e), 200)}")
 
     def consume(self, passed: list) -> None:
         if self.send_id is None:
@@ -2124,7 +2126,11 @@ class RemoteState:
 
     def finish(self, status: str, stats: dict, error: str | None, message_ids: list[str] | None,
                stats_line: str | None) -> None:
-        """送信の回の結果を受け口に書く（C4）。書けなくても回は止めない。60分後に受け口が打ち切る。"""
+        """送信の回の結果を受け口に書く（C4）。書けなくても回は止めない。60分後に受け口が打ち切る。
+
+        持ち越しの判定の値は、posted か skipped を書けた後にだけ書き戻す。先に書くと、回が終わらなかったときに
+        次の回がその行を候補から落とす。
+        """
         if self.send_id is None or status == "dry_run":
             return
         if self.posted and status == "failed":
@@ -2136,6 +2142,10 @@ class RemoteState:
         except Exception as e:
             traceback.print_exc()
             log(f"受け口に送信の回の結果を書けなかった（{status}）: {one_line(str(e), 200)}")
+            return
+        if status in ("posted", "skipped"):
+            self.write_back(self.held_judgements)
+            self.held_judgements = []
 
     def pending(self, kind: str) -> list[tuple[str, dict]]:
         return [(p["key"], p["body"]) for p in self.input.get("pending", []) if p["kind"] == kind]
