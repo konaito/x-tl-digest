@@ -124,7 +124,8 @@ D1 は1つの文に結べる値が100個までである。行の並びを受け�
 - 応答は `200 {"ok": true, "results": [...]}` で、`results` は `items` と同じ順に並ぶ。各要素は `{"id", "answers"}` か `{"id", "error"}` である。`answers` は Workers AI が返した `answers` のままで、中身は検査しない。
 - 1件の失敗は、その要素の `error` になる。全件が失敗しても状態は200である。`error` は Workers AI のエラーの文の先頭300字である。
 - 要求の開始から45秒で終わらない件と、まだ呼んでいない件は `error` にして返す。`digest.py` が応答を待つのは60秒だからである。
-- 形の誤りは400で、形が正しく binding `AI` が無いときは503になる。手元の dev には binding が無いので503になる。
+- 形の誤りは400で、形が正しく binding `AI` が無いときは503になる。
+- 手元の dev は本物の AI を呼ばない。`.void/project.json` の無い写しには binding が無いので503になる。`platform` が `cloudflare` の checkout では binding だけがあり、200で各件が `error` になる。
 
 ### 呼ぶ速さ
 

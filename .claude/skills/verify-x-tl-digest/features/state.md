@@ -6,7 +6,7 @@
 
 - `state-db`: 受け口の表は専用の D1（binding `STATE_DB`）にある。公開する号の D1 の `state_*` には行が増えない。
 - `state-images`: `tweets` の `images` は `POST /collects` から `GET /send-input` まで配列で往復する。`received_at` と `previous_send_started_at` も返る。
-- `state-classify`: `POST /api/state/classify` は Workers AI の Clef で判定する。手元の dev には binding `AI` が無いので、token があって形が正しい要求は 503 `ai_unavailable`、形の誤りは 400 になる。`state-local` はこの2つと 401 までを見る。判定の中身は `cd web && bun test tests/classify.test.ts`（にせものの AI）で確かめる。本物の Workers AI は呼ばない。
+- `state-classify`: `POST /api/state/classify` は Workers AI の Clef で判定する。台本の写しには `.void/project.json` が無く binding `AI` が付かないので、token があって形が正しい要求は 503 `ai_unavailable`、形の誤りは 400 になる。`state-local` はこの2つと 401 までを見る。判定の中身は `cd web && bun test tests/classify.test.ts`（にせものの AI）で確かめる。本物の Workers AI は呼ばない。
 - `state-auth`: `/api/state` の8口は `Authorization: Bearer <STATE_API_TOKEN>` が要る。token なし、違う token、`NEWS_API_TOKEN` の値は 401 になる。Worker に `STATE_API_TOKEN` が無いときも全部 401 になる。
 - `state-collect-push`: `[state]` がある取得の回は、`lookback_hours` 以内に取り、まだ送っていない投稿と、まだ送っていない取得の回の結果を `POST /api/state/collects` に送る。手元の `tweets` と `runs` の `pushed_at` に印が付く。`--no-classify` では判定しない。
 - `state-send-remote`: `--state remote` は `POST /sends`、`GET /send-input`、判定前の行の Workers AI の REST での判定、`PATCH /tweets` での書き戻し、Discord の直前の `PATCH /sends/{id}` の consume、送信、`PATCH /sends/{id}` の posted の順に動く。手元の `data/digest.sqlite` には触らない。
