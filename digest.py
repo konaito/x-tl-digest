@@ -1616,6 +1616,7 @@ CLASSIFY_INTERVAL_SEC = 2.5
 CLASSIFY_BUDGET_SEC = 660
 CLASSIFY_ATTEMPTS = 3
 CLASSIFY_RETRY_WAIT_SEC = 20
+# 答えの無い要求がこの回数続いたら、残りは間を置いた次の周に回す。
 CLASSIFY_MAX_FAILED_REQUESTS = 3
 # 受け口が送信の回を打ち切るまでの長さ。これより後に付いた判定は、その回より後の回が付けたものである。
 SEND_RUN_MAX = timedelta(minutes=60)
@@ -2061,8 +2062,10 @@ class RemoteState:
                         self.write_back(db, list(answered))
                     failed_requests = 0 if answered else failed_requests + 1
                     if failed_requests >= CLASSIFY_MAX_FAILED_REQUESTS:
-                        log(f"判定の要求が{failed_requests}回続けて全部失敗したので、この回は呼ぶのをやめる")
-                        stopped = True
+                        log(f"判定の要求が{failed_requests}回続けて全部失敗したので、間を置いてから残りを呼ぶ")
+                        retry_next += [item["id"] for later in queue[index + 1:] for item in later["items"]]
+                        failed_requests = 0
+                        break
                 if stopped:
                     break
             if stopped:
@@ -2073,9 +2076,9 @@ class RemoteState:
             self.notices.append(tr("unjudged", count=left, hours=self.cfg["summary"]["lookback_hours"]))
             log(f"判定できずに残った投稿: {left}件" + (f": {next(iter(errors.values()))}" if errors else ""))
         if self.dry_run:
-            for r in db.execute("SELECT * FROM tweets WHERE classified_at IS NOT NULL ORDER BY fetched_at DESC LIMIT 5"):
-                if r["id"] in states:
-                    log(f"判定の結果: {r['id']} p_tech {r['p_tech']} p_worth {r['p_worth']} importance {r['importance']}")
+            judged = db.execute("SELECT * FROM tweets WHERE classified_at IS NOT NULL ORDER BY fetched_at DESC, id DESC")
+            for r in [r for r in judged if r["id"] in states][:5]:
+                log(f"判定の結果: {r['id']} p_tech {r['p_tech']} p_worth {r['p_worth']} importance {r['importance']}")
         if fatal:
             return done, f"Clef の判定を頼めない（残り{left}件）: {fatal}"
         if not done and any(tid not in carried for tid in errors):

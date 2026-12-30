@@ -239,14 +239,26 @@ def test_a_failed_request_is_tried_again(env, state, judge, clock):  # noqa: F81
     assert classify_calls(state) == 2 and env.summaries == [["1"]]
 
 
-def test_three_requests_in_a_row_without_an_answer_stop_the_calls(env, state, judge, clock):  # noqa: F811
+def test_three_requests_without_an_answer_end_the_round_and_the_rest_waits(env, state, judge, clock):  # noqa: F811
+    previous_send(state)
+    new_posts(state, *range(100, 180))
+    judge.flaky = {str(i): 1 for i in range(100, 180)}
+
+    assert send(env) == 0
+
+    assert [s for s in clock.sleeps if s >= 20] == [20, 40], "上限超えは間を置いて呼び直す"
+    assert all(t["classified_at"] for t in state.tweets.values())
+    assert len(digests(env)) == 1 and "警告" not in header(env)
+
+
+def test_requests_that_keep_failing_stop_after_three_rounds_of_three(env, state, judge, clock):  # noqa: F811
     previous_send(state)
     new_posts(state, *range(1, 101))
-    state.failures["POST /classify"] = [500] * 9
+    state.failures["POST /classify"] = [500] * 99
 
     assert send(env) == 1
 
-    assert classify_calls(state) == 3
+    assert classify_calls(state) == 9
     assert left_over(100) in warnings(env)[0]
 
 
@@ -347,3 +359,25 @@ def test_a_collect_that_judges_with_cf_still_hands_the_failures_to_the_send(env,
     assert send(env) == 0
 
     assert sorted(env.summaries[0]) == ["1", "2", "3"]
+
+
+def test_an_unjudged_post_older_than_the_lookback_is_given_up(env, state, judge):  # noqa: F811
+    previous_send(state)
+    state.add_tweet("1", classified=False, fetched_at=hours_ago(state, 37), received_at=hours_ago(state, 36.5))
+    new_posts(state, 2)
+
+    assert send(env) == 0
+
+    assert judge.judged == ["2"] and env.summaries == [["2"]] and "判定できていない" not in header(env)
+
+
+def test_the_line_that_holds_back_late_posts_still_counts_the_failures(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 3, 4)
+    env.reject = {"3"}
+    judge.broken = {"4"}
+
+    assert send(env) == 0
+
+    (line,) = warnings(env)
+    assert "号に入れなかった投稿が1件" in line and left_over(1) in line and "\n" not in line
