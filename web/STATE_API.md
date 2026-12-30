@@ -21,6 +21,7 @@
 | 409 | `recent_send` | C3 で、同じ定刻の回が送ったか、動いている回がある。`slot_started_at` が無いときは、6時間以内に始まった `posted` か `running` の回がある |
 | 409 | `send_closed` | C4 で、送信の回が `running` でなく、書き換えが許されない |
 | 413 | `too_large` | 本文が大きすぎる |
+| 503 | `ai_unavailable` | C7 で、Worker に Workers AI の binding が無い |
 
 ### 時刻
 
@@ -107,6 +108,27 @@ D1 は1つの文に結べる値が100個までである。行の並びを受け�
 
 - `classified` は200件までである。`classified_at` が null の行だけを書き換える。
 - 応答は `200 {"ok": true, "updated": <書き換えた行の数>}` である。
+
+## C7 `POST /api/state/classify`
+
+投稿を Workers AI の Clef で判定して答えを返す。D1 は読み書きしない。判定の値を残すには、呼び手が C6 で書き戻す。
+
+```json
+{"model": "@cf/cloudflare/clef", "questions": {}, "items": [{"id": "1", "state": {}}]}
+```
+
+- `model` は `@cf/cloudflare/clef` だけを受ける。
+- `questions` は1〜64問で、値はオブジェクトである。呼び手が `config.toml` の `[clef.questions]` を載せる。Worker は質問としきい値を持たない。
+- `items` は1〜20件で、`id` は1〜100字の文字列、`state` はオブジェクトである。
+- Worker は1件ごとに `{"model": "clef", "state": <state>, "questions": <questions>}` を binding `AI` に渡す。同時に呼ぶのは6件までで、呼び直しはしない。
+- 応答は `200 {"ok": true, "results": [...]}` で、`results` は `items` と同じ順に並ぶ。各要素は `{"id", "answers"}` か `{"id", "error"}` である。`answers` は Workers AI が返した `answers` のままで、中身は検査しない。
+- 1件の失敗は、その要素の `error` になる。全件が失敗しても状態は200である。`error` は Workers AI のエラーの文の先頭300字である。
+- 要求の開始から45秒で終わらない件と、まだ呼んでいない件は `error` にして返す。`digest.py` が応答を待つのは60秒だからである。
+- 形の誤りは400で、形が正しく binding `AI` が無いときは503になる。手元の dev には binding が無いので503になる。
+
+### 呼ぶ速さ
+
+Workers AI の Clef の上限は、アカウント全体で毎分500回である（2026-12-30 に [公式の文書](https://developers.cloudflare.com/workers-ai/platform/limits/) で確認）。Worker は速さを抑えない。呼び手は要求を1つずつ順に送り、20件の要求は開始の間隔を2.5秒以上あける。上限を超えた件は `error` になる。
 
 ## 専用の D1（`STATE_DB`）
 

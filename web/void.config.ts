@@ -9,7 +9,8 @@ import { defineConfig } from "void/config";
 const DOMAIN = "news.konaito.com";
 
 export default defineConfig({
-  inference: { appType: "void" },
+  // POST /api/state/classify が Workers AI の binding AI で Clef を呼ぶ（STATE_API.md の C7）。
+  inference: { appType: "void", bindings: { ai: true } },
   worker: {
     compatibility_date: "2026-12-01",
     compatibility_flags: ["nodejs_compat"],
