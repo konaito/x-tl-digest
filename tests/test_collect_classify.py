@@ -121,13 +121,13 @@ def test_a_carried_post_survives_a_send_that_fails_after_judging_it(env, state, 
     env.summarize_error = True
     assert send(env) == 1
     env.summarize_error = False
-    # 失敗した回の判定は、前の posted の回が打ち切られる時刻より後に付いている。
-    assert state.tweets["1"]["classified_at"] > hours_ago(state, 9)
+    assert state.tweets["1"]["classified_at"] is None, "失敗した回は持ち越しの判定を書かない"
 
     assert send(env) == 0
 
     assert [sorted(ids) for ids in env.summaries] == [["1", "2"], ["1", "2"]]
-    assert judge.judged == ["2", "1"], "書き戻した値は判定し直さない"
+    assert judge.judged == ["2", "1", "1"], "新しい行の書き戻した値は判定し直さず、持ち越しは判定し直す"
+    assert state.tweets["1"]["classified_at"] is not None
 
 
 def test_posts_judged_late_do_not_make_an_issue_by_themselves(env, state, judge):  # noqa: F811
@@ -381,3 +381,123 @@ def test_the_line_that_holds_back_late_posts_still_counts_the_failures(env, stat
 
     (line,) = warnings(env)
     assert "号に入れなかった投稿が1件" in line and left_over(1) in line and "\n" not in line
+
+
+def test_a_carried_post_survives_a_failed_send_within_an_hour_of_the_previous_one(env, state, judge):  # noqa: F811
+    state.add_send("skipped", minutes_ago=50)
+    env.cfg["state"]["send_times"] = [f"{digest.datetime.now(digest.JST) - timedelta(minutes=10):%H:%M}"]
+    state.add_tweet("1", classified=False, received_at=hours_ago(state, 1), fetched_at=hours_ago(state, 1))
+    new_posts(state, 2)
+    env.summarize_error = True
+    assert send(env) == 1
+    env.summarize_error = False
+
+    assert send(env) == 0
+
+    assert sorted(env.summaries[-1]) == ["1", "2"]
+
+
+# --- 持ち越しの判定を書き戻す時点 ---
+
+
+def writes(state) -> list[list[str]]:  # noqa: F811
+    return [sorted(r["id"] for r in body["classified"]) for _, path, body in state.calls if path == "/tweets"]
+
+
+def test_a_carried_post_held_back_by_a_skipped_send_stays_out(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    assert send(env) == 0
+    assert state.sends[-1]["status"] == "skipped" and state.tweets["1"]["classified_at"] is not None
+    state.sends[-1]["started_at"] = hours_ago(state, 4)
+    new_posts(state, 2)
+
+    assert send(env) == 0
+
+    assert env.summaries == [["2"]] and judge.judged == ["1", "2"]
+
+
+def test_a_carried_judgement_is_written_only_after_the_send_is_closed(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 2)
+    env.reject = {"1"}
+
+    assert send(env) == 0
+
+    assert writes(state) == [["2"], ["1"]]
+    closed = next(i for i, (_, _, body) in enumerate(state.calls) if body and body.get("status") == "posted")
+    assert [i for i, (_, path, _) in enumerate(state.calls) if path == "/tweets"][-1] > closed
+    assert state.tweets["1"]["classified_at"] is not None and state.unsent() == ["1"]
+
+
+def test_a_carried_post_stays_unjudged_when_discord_fails(env, state, judge, monkeypatch):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 2)
+    delivered = digest.post_discord
+
+    def down(webhook, payload):
+        if payload.get("embeds"):
+            raise RuntimeError("discord down")
+        return delivered(webhook, payload)
+
+    monkeypatch.setattr(digest, "post_discord", down)
+    assert send(env) == 1
+    assert state.tweets["1"]["classified_at"] is None
+    monkeypatch.setattr(digest, "post_discord", delivered)
+
+    assert send(env) == 0
+
+    assert sorted(env.summaries[-1]) == ["1", "2"] and state.unsent() == []
+
+
+def test_a_carried_post_stays_unjudged_when_the_send_cannot_be_closed(env, state, judge, monkeypatch):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 2)
+    env.reject = {"1"}
+    handle = digest.state_request
+
+    def cannot_close(endpoint, token, method, path, body=None):
+        if body and "status" in body:
+            raise digest.StateError("状態の受け口が HTTP 503", 503)
+        return handle(endpoint, token, method, path, body)
+
+    monkeypatch.setattr(digest, "state_request", cannot_close)
+
+    assert send(env) == 0
+
+    assert writes(state) == [["2"]] and state.tweets["1"]["classified_at"] is None
+
+
+def test_a_failed_write_of_carried_judgements_never_sends_a_post_twice(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False}, t2={"classified": False})
+    new_posts(state, 3)
+    env.reject = {"2"}
+    state.failures["PATCH /tweets"] = [503] * 6
+
+    assert send(env) == 0
+
+    assert state.sends[-1]["status"] == "posted" and state.unsent() == ["2"]
+    assert state.tweets["2"]["classified_at"] is None
+    state.sends[-1]["started_at"] = hours_ago(state, 4)
+    new_posts(state, 4)
+
+    assert send(env) == 0
+
+    assert [sorted(ids) for ids in env.summaries] == [["1", "3"], ["4"]]
+
+
+def test_carried_judgements_are_written_in_batches_the_api_accepts(env, state, judge):  # noqa: F811
+    previous_send(state, **{f"t{i}": {"classified": False} for i in range(1000, 1201)})
+    new_posts(state, 2)
+
+    assert send(env) == 0
+
+    assert [len(w) for w in writes(state)] == [1, 200, 1]
+
+
+def test_a_dry_run_writes_no_carried_judgement(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 2)
+
+    assert env.run("--state", "remote", "--dry-run", "--no-fetch") == 0
+
+    assert writes(state) == []
