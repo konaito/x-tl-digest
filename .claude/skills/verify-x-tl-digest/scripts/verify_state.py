@@ -201,6 +201,16 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     resp = rec.fetch("news-token send-input", "/api/state/send-input", auth=tokens["news"], auth_kind="news")
     rec.check("NEWS_API_TOKEN の値では受け口に入れない（401）", resp.status == 401, resp.status)
 
+    classify_body = {"model": "@cf/cloudflare/clef", "questions": {"is_tech": {"type": "noul", "instructions": "x"}},
+                     "items": [{"id": "1", "state": {"text": "x"}}]}
+    resp = rec.fetch("classify no-binding", "/api/state/classify", method="POST", body=json.dumps(classify_body).encode(),
+                     auth=tokens["state"], auth_kind="state")
+    rec.check("classify: 手元の dev には AI の binding が無いので 503 ai_unavailable",
+              resp.status == 503 and resp.json().get("error") == "ai_unavailable", resp.status)
+    resp = rec.fetch("classify invalid", "/api/state/classify", method="POST", body=b"{}",
+                     auth=tokens["state"], auth_kind="state")
+    rec.check("classify: 形の誤りは 400 invalid", resp.status == 400 and resp.json().get("error") == "invalid", resp.status)
+
     local_db = scratch / "data" / "digest.sqlite"
 
     # 1. 取得の回の送り出し

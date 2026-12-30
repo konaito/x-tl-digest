@@ -102,7 +102,7 @@ uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run web-previe
 uv run python .claude/skills/verify-x-tl-digest/scripts/verify.py run state-local
 ```
 
-- `state-local`: 取得の回の送り出し、受け口から読む送信の回の dry-run と本番の形、重ねて起きた回、戻し、基準の送信の回を順に動かし、各段の後に受け口の `send-input` で状態を見る。7口の token なしの 401 も見る。手順は `features/state.md` にある。`--fake-claude` は付けない。
+- `state-local`: 取得の回の送り出し、受け口から読む送信の回の dry-run と本番の形、重ねて起きた回、戻し、基準の送信の回を順に動かし、各段の後に受け口の `send-input` で状態を見る。8口の token なしの 401 と、`classify` の 503（手元には AI の binding が無い）と 400 も見る。手順は `features/state.md` にある。`--fake-claude` は付けない。
 
 Web 版の終了コードも、全部 PASS なら0、1つでも FAIL なら1である。途中で例外が出た回は「台本が例外なく最後まで走った」が FAIL になる。手順の詳細は `features/web.md` にある。
 

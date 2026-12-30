@@ -820,11 +820,12 @@ STATE_ROUTES = [
     ("POST", "/api/state/collects"), ("GET", "/api/state/send-input"), ("POST", "/api/state/sends"),
     ("PATCH", "/api/state/sends/1"), ("PUT", "/api/state/pending/mail/20261219-100000"),
     ("DELETE", "/api/state/pending/mail/20261219-100000"), ("PATCH", "/api/state/tweets"),
+    ("POST", "/api/state/classify"),
 ]
 
 
 def check_state_unauthorized(rec: Recorder, other_token: str, note: str) -> None:
-    """状態の受け口の7口が、token なしと受け口のものでない token で 401 を返す。本文は {} で、D1 には届かない。"""
+    """状態の受け口の8口が、token なしと受け口のものでない token で 401 を返す。本文は {} で、D1 には届かない。"""
     for method, path in STATE_ROUTES:
         for kind, token in (("none", None), ("wrong", other_token)):
             resp = rec.fetch(f"state {kind} {method} {path}", path, method=method,
