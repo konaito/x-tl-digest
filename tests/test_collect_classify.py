@@ -1,6 +1,6 @@
-"""受け口を使う取得の台が判定まで行い、判定が済んだ投稿だけを送る（#16）。"""
+"""取得の Mac は投稿を上げるだけで、判定は送信の回がまとめて受け口（POST /api/state/classify）に頼む（#16）。"""
 
-from datetime import timedelta, timezone
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -11,58 +11,127 @@ from test_state import digests, header, state, warnings  # noqa: F401
 
 
 @pytest.fixture
-def clef(env, monkeypatch):
-    fake = SimpleNamespace(broken=set(), down=False, judged=[])
+def judge(env, state):  # noqa: F811
+    fake = SimpleNamespace(broken=set(), flaky={}, judged=[])
 
-    def run_clef(clef_cfg, row):
-        fake.judged.append(row["id"])
-        if fake.down or row["id"] in fake.broken:
-            raise RuntimeError("cf ai run が3回失敗: not logged in")
-        p = 0.1 if row["id"] in env.reject else 0.9
+    def answers(post):
+        tid = post["author"].removeprefix("@user")
+        fake.judged.append(tid)
+        if fake.flaky.get(tid):
+            fake.flaky[tid] -= 1
+            raise RuntimeError("3040: Capacity temporarily exceeded")
+        if tid in fake.broken:
+            raise RuntimeError("Workers AI の応答に answers が無い")
+        p = 0.1 if tid in env.reject else 0.9
         return {"is_tech": {"noul": p}, "worth": {"noul": p}, "importance": {"score": 2.0}}
 
-    monkeypatch.setattr(digest, "run_clef", run_clef)
+    state.judge = answers
     return fake
 
 
-def collect(env, *ids: int) -> int:
-    env.fetches = [list(ids)]
-    return env.run("--collect")
+@pytest.fixture
+def clock(monkeypatch, state):  # noqa: F811
+    """digest.py の待ちと時間の上限を、実時間を待たずに確かめる時計。"""
+    fake = SimpleNamespace(now=1000.0, sleeps=[])
+
+    def sleep(seconds):
+        fake.sleeps.append(seconds)
+        fake.now += seconds
+
+    fake.monotonic, fake.sleep = lambda: fake.now, sleep
+    monkeypatch.setattr(digest, "time", fake)
+    monkeypatch.setattr(digest, "CLASSIFY_INTERVAL_SEC", 2.5)
+    monkeypatch.setattr(digest, "CLASSIFY_RETRY_WAIT_SEC", 20)
+    return fake
 
 
 def send(env) -> int:
     return env.run("--state", "remote")
 
 
-def move_send_after_the_fetched_posts(state) -> None:  # noqa: F811
-    """試験は取得と送信が同じ秒に起きるので、投稿の取得、前の送信の回、受け口に入る順の時刻に並べ直す。"""
-    for row in state.tweets.values():
-        row["fetched_at"] = iso(state.now() - timedelta(hours=11))
-        row["received_at"] = iso(state.now() - timedelta(hours=11))
-    state.sends[-1]["started_at"] = iso(state.now() - timedelta(hours=10))
+def mac_collect(env, *ids: int) -> int:
+    env.fetches = [list(ids)]
+    return env.run("--collect", "--no-classify")
 
 
-def fail_then_judge_after_a_send(env, state, clef) -> None:  # noqa: F811
-    """投稿1は判定を通らず、投稿2は判定に失敗したまま送信の回が過ぎ、その後の取得の回で通る。"""
-    clef.broken = {"2"}
-    env.reject = {"1"}
-    assert collect(env, 1, 2) == 0
-    assert sorted(state.tweets) == ["1"], "判定前の投稿は受け口に送らない"
+def hours_ago(state, hours: float) -> str:  # noqa: F811
+    return iso(state.now() - timedelta(hours=hours))
+
+
+def previous_send(state, **rows):  # noqa: F811
+    """10時間前に始まった posted の回。その前に受け口に入った行を t<id> で足す。"""
+    state.add_send("posted", minutes_ago=600)
+    for name, extra in rows.items():
+        state.add_tweet(name.removeprefix("t"), received_at=hours_ago(state, 11), fetched_at=hours_ago(state, 11),
+                        **extra)
+    state.add_collect(fetched=1, inserted=1, minutes_ago=30)
+
+
+def new_posts(state, *ids: int) -> None:  # noqa: F811
+    for i in ids:
+        state.add_tweet(str(i), classified=False)
+
+
+def classify_calls(state) -> int:  # noqa: F811
+    return state.paths().count("POST /classify")
+
+
+def left_over(count: int) -> str:
+    return f"まだ判定できていない投稿が{count}件"
+
+
+# --- どの投稿が号に入るか ---
+
+
+def test_posts_taken_just_before_the_send_are_judged_and_join_that_issue(env, state, judge, monkeypatch):  # noqa: F811
+    def forbidden_cf(clef_cfg, row):
+        raise AssertionError("取得の Mac が cf を呼んだ")
+
+    monkeypatch.setattr(digest, "run_clef", forbidden_cf)
+    assert mac_collect(env, 1, 2) == 0
+    assert [state.tweets[t]["classified_at"] for t in ("1", "2")] == [None, None], "判定前のまま上げる"
 
     assert send(env) == 0
-    (line,) = warnings(env)
-    assert "出さなかった" in line and "まだ送れていない投稿が1件" in line and "\n" not in line
-    move_send_after_the_fetched_posts(state)
 
-    env.execute("UPDATE tweets SET fetched_at = ? WHERE id = '2'", iso(state.now() - timedelta(hours=11)))
-    clef.broken = set()
-    assert collect(env) == 0
-    assert state.tweets["2"]["p_tech"] == 0.9
-    env.discord.clear()
+    assert [sorted(ids) for ids in env.summaries] == [["1", "2"]]
+    assert state.tweets["1"]["p_tech"] == 0.9 and "警告" not in header(env)
 
 
-def test_posts_judged_late_do_not_make_an_issue_by_themselves(env, state, clef):  # noqa: F811
-    fail_then_judge_after_a_send(env, state, clef)
+def test_a_post_that_failed_before_the_previous_send_joins_the_issue_with_a_new_post(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 2)
+
+    assert send(env) == 0
+
+    assert [sorted(ids) for ids in env.summaries] == [["1", "2"]]
+
+
+def test_a_post_judged_before_the_previous_send_and_left_out_stays_out(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified_at": hours_ago(state, 9.9)})
+    new_posts(state, 2)
+
+    assert send(env) == 0
+
+    assert env.summaries == [["2"]] and state.unsent() == ["1"] and judge.judged == ["2"]
+
+
+def test_a_carried_post_survives_a_send_that_fails_after_judging_it(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 2)
+    env.summarize_error = True
+    assert send(env) == 1
+    env.summarize_error = False
+    # 失敗した回の判定は、前の posted の回が打ち切られる時刻より後に付いている。
+    assert state.tweets["1"]["classified_at"] > hours_ago(state, 9)
+
+    assert send(env) == 0
+
+    assert [sorted(ids) for ids in env.summaries] == [["1", "2"], ["1", "2"]]
+    assert judge.judged == ["2", "1"], "書き戻した値は判定し直さない"
+
+
+def test_posts_judged_late_do_not_make_an_issue_by_themselves(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
 
     assert send(env) == 0
 
@@ -72,20 +141,10 @@ def test_posts_judged_late_do_not_make_an_issue_by_themselves(env, state, clef):
     assert state.sends[-1]["status"] == "skipped"
 
 
-def test_posts_judged_late_join_the_issue_that_has_a_new_post(env, state, clef):  # noqa: F811
-    fail_then_judge_after_a_send(env, state, clef)
-    assert collect(env, 3) == 0
-
-    assert send(env) == 0
-
-    assert [sorted(ids) for ids in env.summaries] == [["2", "3"]] and state.unsent() == ["1"]
-    assert "号に入れなかった" not in header(env)
-
-
-def test_a_new_post_that_did_not_pass_does_not_bring_out_the_late_posts(env, state, clef):  # noqa: F811
-    fail_then_judge_after_a_send(env, state, clef)
-    env.reject = {"1", "3"}
-    assert collect(env, 3) == 0
+def test_a_new_post_that_did_not_pass_does_not_bring_out_the_late_posts(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 3)
+    env.reject = {"3"}
 
     assert send(env) == 0
 
@@ -94,173 +153,231 @@ def test_a_new_post_that_did_not_pass_does_not_bring_out_the_late_posts(env, sta
     assert "号に入れなかった投稿が1件" in line
 
 
-def test_the_line_that_holds_back_late_posts_still_counts_the_failures(env, state, clef):  # noqa: F811
-    fail_then_judge_after_a_send(env, state, clef)
-    clef.broken = {"4"}
-    env.reject = {"1", "3"}
-    assert collect(env, 3, 4) == 0
+# --- 残った件数と失敗の知らせ ---
+
+
+def test_the_issue_header_counts_the_posts_still_waiting(env, state, judge):  # noqa: F811
+    judge.broken = {"2", "3"}
+    assert mac_collect(env, 1, 2, 3) == 0
+
+    assert send(env) == 0
+
+    assert len(digests(env)) == 1 and header(env).count(left_over(2)) == 1
+    assert "Clef判定に失敗" not in header(env)
+
+
+def test_one_broken_post_from_before_does_not_fail_the_send(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    judge.broken = {"1"}
 
     assert send(env) == 0
 
     (line,) = warnings(env)
-    assert "号に入れなかった投稿が1件" in line and "まだ送れていない投稿が1件" in line and "\n" not in line
+    assert "新しい投稿が無い" in line and left_over(1) in line and "Clef判定" not in line
+    assert state.sends[-1]["status"] == "skipped" and judge.judged == ["1"] * 3
 
 
-def test_the_issue_header_counts_the_posts_still_waiting(env, state, clef):  # noqa: F811
-    clef.broken = {"2", "3"}
-    assert collect(env, 1, 2, 3) == 0
-    assert collect(env) == 0
+def test_a_send_that_cannot_judge_any_new_post_fails_and_says_so(env, state, judge):  # noqa: F811
+    previous_send(state)
+    new_posts(state, 1, 2)
+    judge.broken = {"1", "2"}
+
+    assert send(env) == 1
+
+    (line,) = warnings(env)
+    assert "Clef判定で失敗" in line and left_over(2) in line
+    assert state.sends[-1]["status"] == "failed" and state.unsent() == ["1", "2"]
+
+
+@pytest.mark.parametrize("status", [400, 401, 503])
+def test_an_error_that_will_not_heal_stops_after_one_request(env, state, judge, status):  # noqa: F811
+    previous_send(state)
+    new_posts(state, *range(1, 51))
+    state.failures["POST /classify"] = [status] * 9
+
+    assert send(env) == 1
+
+    assert classify_calls(state) == 1
+    (line,) = warnings(env)
+    assert "Clef判定で失敗" in line and str(status) in line and left_over(50) in line
+
+
+def test_an_error_that_will_not_heal_is_reported_on_the_issue_that_still_goes_out(env, state, judge):  # noqa: F811
+    previous_send(state)
+    state.add_tweet("1")
+    new_posts(state, 2)
+    state.failures["POST /classify"] = [503] * 9
+
+    assert send(env) == 0
+
+    assert env.summaries == [["1"]] and classify_calls(state) == 1
+    assert "今回のClef判定に失敗" in header(env) and left_over(1) in header(env)
+
+
+# --- 呼び直し、間隔、時間の上限 ---
+
+
+def test_a_post_over_the_rate_limit_is_tried_again_after_a_pause(env, state, judge, clock):  # noqa: F811
+    previous_send(state)
+    new_posts(state, 1, 2)
+    judge.flaky = {"2": 2}
+
+    assert send(env) == 0
+
+    assert classify_calls(state) == 3
+    assert [s for s in clock.sleeps if s >= 20] == [20, 40]
+    assert [sorted(ids) for ids in env.summaries] == [["1", "2"]] and "警告" not in header(env)
+
+
+def test_a_failed_request_is_tried_again(env, state, judge, clock):  # noqa: F811
+    previous_send(state)
+    new_posts(state, 1)
+    state.failures["POST /classify"] = [500]
+
+    assert send(env) == 0
+
+    assert classify_calls(state) == 2 and env.summaries == [["1"]]
+
+
+def test_three_requests_without_an_answer_end_the_round_and_the_rest_waits(env, state, judge, clock):  # noqa: F811
+    previous_send(state)
+    new_posts(state, *range(100, 180))
+    judge.flaky = {str(i): 1 for i in range(100, 180)}
+
+    assert send(env) == 0
+
+    assert [s for s in clock.sleeps if s >= 20] == [20, 40], "上限超えは間を置いて呼び直す"
+    assert all(t["classified_at"] for t in state.tweets.values())
+    assert len(digests(env)) == 1 and "警告" not in header(env)
+
+
+def test_requests_that_keep_failing_stop_after_three_rounds_of_three(env, state, judge, clock):  # noqa: F811
+    previous_send(state)
+    new_posts(state, *range(1, 101))
+    state.failures["POST /classify"] = [500] * 99
+
+    assert send(env) == 1
+
+    assert classify_calls(state) == 9
+    assert left_over(100) in warnings(env)[0]
+
+
+def test_requests_start_at_least_2_5_seconds_apart_and_are_written_back_one_by_one(env, state, judge, clock):  # noqa: F811
+    previous_send(state)
+    new_posts(state, *range(1, 46))
+
+    assert send(env) == 0
+
+    assert [len(r["items"]) for r in state.classify_requests] == [20, 20, 5]
+    assert clock.sleeps[:3] == [0.0, 2.5, 2.5]
+    steps = [p for p in state.paths() if p in ("POST /classify", "PATCH /tweets")]
+    assert steps == ["POST /classify", "PATCH /tweets"] * 3, "回が途中で止まっても、書き戻した分は残る"
+
+
+def test_judging_stops_at_the_time_limit_and_says_how_many_are_left(env, state, judge, clock, monkeypatch):  # noqa: F811
+    previous_send(state)
+    new_posts(state, *range(100, 500))
+    real_handle = state.handle
+
+    def slow(endpoint, token, method, path, body=None):
+        if path == "/classify":
+            clock.now += 100
+        return real_handle(endpoint, token, method, path, body)
+
+    monkeypatch.setattr(digest, "state_request", slow)
+
+    assert send(env) == 0
+
+    assert classify_calls(state) == 7, "660秒を過ぎたら次の要求を始めない"
+    assert len(digests(env)) == 1 and left_over(260) in header(env)
+    assert sum(1 for t in state.tweets.values() if t["classified_at"]) == 140
+
+
+def test_requests_are_split_by_size(env, state, judge, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(digest, "CLASSIFY_MAX_BYTES", 2000)
+    previous_send(state)
+    for i in range(1, 9):
+        state.add_tweet(str(i), classified=False, text="長" * 200)
+
+    assert send(env) == 0
+
+    assert len(state.classify_requests) > 1
+    assert sorted(i["id"] for r in state.classify_requests for i in r["items"]) == [str(i) for i in range(1, 9)]
+
+
+def test_the_request_is_what_the_worker_takes(env, state, judge):  # noqa: F811
+    previous_send(state)
+    state.add_tweet("1", classified=False, quoted_text="@q: 引用", urls=["https://example.com/a"])
+
+    assert send(env) == 0
+
+    assert state.classify_requests == [{
+        "model": "@cf/cloudflare/clef", "questions": env.cfg["clef"]["questions"],
+        "items": [{"id": "1", "state": {"author": "@user1", "text": "post 1", "quoted_post": "@q: 引用",
+                                        "links": ["https://example.com/a"]}}],
+    }]
+
+
+# --- dry-run、設定、取得の回 ---
+
+
+def test_the_dry_run_judges_and_shows_the_result_without_writing(env, state, judge, capsys):  # noqa: F811
+    previous_send(state)
+    new_posts(state, 1)
+
+    assert env.run("--state", "remote", "--dry-run") == 0
+
+    assert state.paths() == ["GET /send-input", "POST /classify"]
+    assert state.tweets["1"]["classified_at"] is None and len(state.sends) == 1 and env.discord == []
+    out = capsys.readouterr().out
+    assert "判定の結果: 1 p_tech 0.9" in out and "XおすすめTLの技術トレンド" in out
+
+
+def test_a_copied_config_that_still_names_the_retired_token_is_accepted(env, state, judge):  # noqa: F811
+    env.cfg["keychain"] = {"cf_ai_token": "x-tl-digest.cf-ai-token"}
+    previous_send(state)
+    new_posts(state, 1)
 
     assert send(env) == 0
 
     assert len(digests(env)) == 1
-    assert header(env).count("まだ送れていない投稿が2件") == 1, "取得の回をまたいで足し合わせない"
-    assert "今回のClef判定に失敗" not in header(env)
 
 
-def test_no_count_line_once_every_post_is_judged(env, state, clef):  # noqa: F811
-    clef.broken = {"2"}
-    assert collect(env, 1, 2) == 0
-    clef.broken = set()
-    assert collect(env) == 0
+def test_a_collect_that_judges_with_cf_still_hands_the_failures_to_the_send(env, state, judge, monkeypatch):  # noqa: F811
+    def logged_out(clef_cfg, row):
+        raise RuntimeError("cf ai run が3回失敗: not logged in")
+
+    monkeypatch.setattr(digest, "run_clef", logged_out)
+    for i in (1, 2, 3):
+        env.fetches = [[i]]
+        assert env.run("--collect") == 1
+
+    (line,) = warnings(env)
+    assert "3回続けて失敗" in line and "not logged in" in line
+    assert sorted(state.tweets) == ["1", "2", "3"]
 
     assert send(env) == 0
 
-    assert env.summaries == [["1", "2"]] or env.summaries == [["2", "1"]]
-    assert "送れていない" not in header(env)
+    assert sorted(env.summaries[0]) == ["1", "2", "3"]
 
 
-def test_one_broken_post_alone_does_not_fail_every_collect(env, state, clef):  # noqa: F811
-    clef.broken = {"1"}
-    env.fetches = [[1, 2]]
-    assert env.run("--collect") == 0
+def test_an_unjudged_post_older_than_the_lookback_is_given_up(env, state, judge):  # noqa: F811
+    previous_send(state)
+    state.add_tweet("1", classified=False, fetched_at=hours_ago(state, 37), received_at=hours_ago(state, 36.5))
+    new_posts(state, 2)
 
-    for _ in range(4):
-        assert collect(env) == 0
+    assert send(env) == 0
 
-    assert env.last_run()["status"] == "collected"
-    assert env.discord == [] and sorted(state.tweets) == ["2"]
+    assert judge.judged == ["2"] and env.summaries == [["2"]] and "判定できていない" not in header(env)
 
 
-def test_a_logged_out_cf_warns_once_after_three_collects(env, state, clef):  # noqa: F811
-    clef.down = True
-
-    assert [collect(env, i) for i in (1, 2, 3, 4)] == [1, 1, 1, 1]
-
-    (line,) = warnings(env)
-    assert "3回続けて失敗" in line and "Clef判定で失敗" in line and "not logged in" in line
-    assert "判定の残り" not in line
-    assert state.tweets == {}
-
-    clef.down = False
-    assert collect(env) == 0
-    assert sorted(state.tweets) == ["1", "2", "3", "4"]
-
-
-def test_the_send_after_a_logged_out_cf_says_how_many_are_waiting(env, state, clef):  # noqa: F811
-    clef.down = True
-    assert collect(env, 1, 2) == 1
+def test_the_line_that_holds_back_late_posts_still_counts_the_failures(env, state, judge):  # noqa: F811
+    previous_send(state, t1={"classified": False})
+    new_posts(state, 3, 4)
+    env.reject = {"3"}
+    judge.broken = {"4"}
 
     assert send(env) == 0
 
     (line,) = warnings(env)
-    assert "新しい投稿が無い" in line and "Clef判定で失敗" in line and "まだ送れていない投稿が2件" in line
-
-
-def test_a_post_older_than_the_lookback_is_given_up(env, state, clef):  # noqa: F811
-    clef.broken = {"1"}
-    assert collect(env, 1, 2) == 0
-    env.execute("UPDATE tweets SET fetched_at = ? WHERE id = '1'",
-                iso(digest.datetime.now(timezone.utc) - timedelta(hours=37)))
-    clef.judged.clear()
-
-    assert collect(env) == 0
-
-    assert clef.judged == [] and sorted(state.tweets) == ["2"]
-    assert send(env) == 0
-    assert "送れていない" not in header(env)
-
-
-def test_a_collect_that_skips_the_fetch_does_not_push_unjudged_posts(env, state, clef):  # noqa: F811
-    clef.broken = {"2"}
-    assert collect(env, 1, 2) == 0
-
-    assert env.run("--collect", "--min-interval", "30") == 0
-
-    assert sorted(state.tweets) == ["1"]
-
-
-def test_a_delayed_post_survives_a_send_that_fails(env, state, clef):  # noqa: F811
-    fail_then_judge_after_a_send(env, state, clef)
-    assert collect(env, 3) == 0
-
-    env.summarize_error = True
-    assert send(env) == 1
-    env.summarize_error = False
-    assert send(env) == 0
-
-    assert [sorted(ids) for ids in env.summaries] == [["2", "3"], ["2", "3"]] and state.unsent() == ["1"]
-
-
-# --- Workers AI のトークンが無い台（action） ---
-
-
-@pytest.fixture
-def no_token(state, monkeypatch):  # noqa: F811
-    with_token = digest.keychain_get
-
-    def keychain_get(service):
-        if service == digest.CF_AI_TOKEN_SERVICE:
-            raise RuntimeError("項目が無い")
-        return with_token(service)
-
-    monkeypatch.setattr(digest, "keychain_get", keychain_get)
-    return state
-
-
-def test_the_send_without_the_token_runs_to_the_end_without_extra_lines(env, no_token, clef):
-    assert collect(env, 1, 2) == 0
-
-    assert send(env) == 0
-
-    assert len(digests(env)) == 1 and warnings(env) == []
-    assert "警告" not in header(env) and no_token.ai_calls == []
-
-
-def test_the_send_without_the_token_says_how_many_unjudged_rows_it_left(env, no_token):
-    no_token.add_collect(minutes_ago=1)
-    no_token.add_tweet("1")
-    no_token.add_tweet("2", classified=False)
-
-    assert send(env) == 0
-
-    assert env.summaries == [["1"]] and warnings(env) == [] and no_token.unsent() == ["2"]
-    assert "判定前の投稿が1件届いた" in header(env)
-
-
-def test_the_dry_run_without_the_token_says_nothing_about_clef(env, no_token, capsys):
-    no_token.add_collect(minutes_ago=1)
-    no_token.add_tweet("1")
-
-    assert env.run("--state", "remote", "--dry-run") == 0
-
-    out = capsys.readouterr().out
-    assert "XおすすめTLの技術トレンド" in out
-    assert "Clef の比べ" not in out and "Traceback" not in out
-
-
-def test_a_send_that_judges_by_itself_counts_its_failures(env, state, monkeypatch):  # noqa: F811
-    def workers_ai(url, token, body):
-        if body["state"]["author"] == "@user2":
-            raise digest.ApiError("Workers AI が HTTP 500", 500)
-        return {"success": True, "result": {"answers": {
-            "is_tech": {"noul": 0.9}, "worth": {"noul": 0.9}, "importance": {"score": 2.0}}}}
-
-    monkeypatch.setattr(digest, "workers_ai_request", workers_ai)
-    state.add_collect(minutes_ago=1)
-    state.add_tweet("1", classified=False)
-    state.add_tweet("2", classified=False)
-
-    assert send(env) == 0
-
-    assert "Clef の判定に1件失敗した" in header(env)
+    assert "号に入れなかった投稿が1件" in line and left_over(1) in line and "\n" not in line
