@@ -19,7 +19,6 @@ mail_url = "claudecode-mail-proxy.url"
 mail_token = "claudecode-mail-proxy.token"
 web_token = "x-tl-digest.news-token"
 state_token = "x-tl-digest.state-token"
-cf_ai_token = "x-tl-digest.cf-ai-token"
 claude_fallback_token = "x-tl-digest.claude-fallback-token"
 
 [fetch]
@@ -33,8 +32,7 @@ impersonate = "chrome124"
 [clef]
 model = "@cf/cloudflare/clef"
 # Workers AI を使う Cloudflare のアカウントID。空なら cf CLI の既定のアカウントを使う。
-# 受け口を使うときも判定は取得の台が cf で行う。取得の回を --no-classify で動かすときだけ、
-# 送信の回が Workers AI の REST で判定するので、ここと x-tl-digest.cf-ai-token が要る。
+# cf で判定する回だけが使う。--state remote の送信の回は受け口の Worker に判定させるので使わない。
 account_id = ""
 concurrency = 8
 # is_tech と worth の両方がしきい値以上なら要約の候補にする。

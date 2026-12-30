@@ -40,6 +40,9 @@ class FakeState:
         self.legacy = False
         # 真なら、slot_started_at を見ずに6時間の決まりで断る古い受け口になる。
         self.old_send_rule = False
+        # POST /classify の1件を判定する関数。state を受けて answers を返し、例外ならその件の error になる。
+        self.judge = None
+        self.classify_requests: list[dict] = []
 
     def now(self) -> datetime:
         return digest.datetime.now(timezone.utc).replace(microsecond=0)
@@ -96,6 +99,8 @@ class FakeState:
             status = self.failures[key].pop(0)
             raise digest.StateError(f"状態の受け口が HTTP {status}", status, {"ok": False, "error": "fake"})
         parts = route.strip("/").split("/")
+        if method == "POST" and parts == ["classify"]:
+            return self.post_classify(body)
         if method == "POST" and parts == ["collects"]:
             return self.post_collects(body)
         if method == "GET" and parts == ["send-input"]:
@@ -120,6 +125,21 @@ class FakeState:
                     updated += 1
             return {"ok": True, "updated": updated}
         raise AssertionError(f"知らない口: {method} {path}")
+
+    def post_classify(self, body: dict) -> dict:
+        """C7 の形の検査と、件ごとの answers か error。"""
+        valid = (body["model"] == "@cf/cloudflare/clef" and 1 <= len(body["questions"]) <= 64
+                 and 1 <= len(body["items"]) <= 20 and len(json.dumps(body, ensure_ascii=False).encode()) <= 1_000_000)
+        if not valid:
+            raise digest.StateError("状態の受け口が HTTP 400", 400, {"ok": False, "error": "invalid"})
+        self.classify_requests.append(body)
+        results = []
+        for item in body["items"]:
+            try:
+                results.append({"id": item["id"], "answers": self.judge(item["state"])})
+            except Exception as e:
+                results.append({"id": item["id"], "error": str(e)})
+        return {"ok": True, "results": results}
 
     def post_collects(self, body: dict) -> dict:
         assert len(body.get("tweets", [])) <= 200

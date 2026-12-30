@@ -3,7 +3,7 @@
     "send": {
       "command": ["uv", "run", "--frozen", "digest.py", "--state", "remote"],
       "cwd": ".",
-      "timeoutMinutes": 20,
+      "timeoutMinutes": 30,
       "env": [
         "X_TL_DIGEST_CONFIG",
         "X_TL_DIGEST_DISCORD_WEBHOOK",
@@ -17,7 +17,7 @@
     "send-dry-run": {
       "command": ["uv", "run", "--frozen", "digest.py", "--state", "remote", "--dry-run"],
       "cwd": ".",
-      "timeoutMinutes": 20,
+      "timeoutMinutes": 30,
       "env": ["X_TL_DIGEST_CONFIG", "X_TL_DIGEST_STATE_TOKEN"],
       "claude": true
     }

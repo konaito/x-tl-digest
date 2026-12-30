@@ -129,7 +129,6 @@ export X_TL_DIGEST_WEB_TOKEN='...'
 export X_TL_DIGEST_CLAUDE_FALLBACK_TOKEN='...'
 # Only when fetching and sending run on different machines
 export X_TL_DIGEST_STATE_TOKEN='...'
-export X_TL_DIGEST_CF_AI_TOKEN='...'   # only for --state remote when collect runs use --no-classify
 ```
 
 On a machine where you cannot place `config.toml`, put the whole `config.toml` in the environment variable `X_TL_DIGEST_CONFIG`. If `config.toml` exists, it is read instead.
@@ -276,27 +275,27 @@ Both jobs log to `logs/digest.log`. Per-run counts and Discord message IDs are r
 
 ## Fetching and sending on different machines
 
-You can keep fetching and classifying on your own Mac, which may be a laptop you carry around, and run summaries and sending on another machine, such as a container. The two machines hand rows over through the state API (`/api/state`) on the web archive's Worker. Its shape, and how to create the dedicated D1 database that holds the state, are in [web/STATE_API.md](web/STATE_API.md). Without a `[state]` section in `config.toml`, `digest.py` does not use the state API and works as described above.
+You can keep only fetching on your own Mac, which may be a laptop you carry around, and run classification, summaries, and sending on another machine, such as a container, and on the web archive's Worker. The two machines hand rows over through the state API (`/api/state`) on the web archive's Worker. Its shape, and how to create the dedicated D1 database that holds the state, are in [web/STATE_API.md](web/STATE_API.md). Without a `[state]` section in `config.toml`, `digest.py` does not use the state API and works as described above.
 
-On the fetching machine, write `endpoint` and `source` under `[state]` in `config.toml`, and put the state API token in the Keychain item `x-tl-digest.state-token`. Each collect run classifies the posts with `cf` and, at the end, sends the classified posts and the run result that have not reached the state API yet. It sends only posts fetched within `lookback_hours`, and skips posts that a send run has already used. If the state API cannot be reached, the collect run does not fail, and the next collect run sends again.
+On the fetching machine, write `endpoint` and `source` under `[state]` in `config.toml`, and put the state API token in the Keychain item `x-tl-digest.state-token`. When collect runs use `--no-classify`, this machine does not classify, and needs neither `cf` nor a Cloudflare login. At the end, each run sends the posts and the run result that have not reached the state API yet. It sends only posts fetched within `lookback_hours`, and skips posts that a send run has already used. If the state API cannot be reached, the collect run does not fail, and the next collect run sends again. Without `--no-classify`, the run classifies with `cf` before sending, and sends the posts it failed to classify as unclassified.
 
-A post that fails classification is not sent, and the next collect run classifies it again. Retries stop `lookback_hours` after the post was fetched. A post classified later is a candidate for the next send run from the moment it reaches the state API. That run still publishes nothing unless at least one post fetched since the previous send passes the classifier. Posts left out that way are not candidates for later issues either, and the line saying nothing was published gives their count. While failures remain, the send run tells you on Discord how many posts are still waiting. A collect run fails when none of the posts it tries for the first time can be classified. That is what happens when the `cf` login expires, and three failures in a row post a warning to Discord. A run where only earlier failures remain does not fail.
+The send run asks the Worker behind the state API to classify. A post that could not be classified by the previous send run is tried again by the next one, as long as it was fetched within `lookback_hours`. Posts classified late do not make an issue by themselves: unless at least one post fetched since the previous send passes the classifier, nothing is published. Posts left out that way are not candidates for later issues either, and the line saying nothing was published gives their count. While posts remain unclassified, Discord gets their count, whether or not an issue goes out. Posts older than `lookback_hours` are given up.
 
 On the sending machine, run `digest.py --state remote`. This run does not touch X and works in this order.
 
 1. It creates a send run in the state API and passes the latest scheduled time (`[state] send_times`, 10:00 and 20:00 by default). If the state API refuses the run, it exits with code 0. It stays silent when the other run belongs to the same slot or is still running, and posts one line saying this run sent nothing when the other run belongs to an earlier slot. A state API that reads the slot refuses when a `posted` run started at or after it or a run is `running`. An older one refuses when a run started within the last 6 hours
 2. It reads the unsent posts, the collect run results and the unsent emails and issues from the state API into a temporary SQLite database
-3. Classification is already done on the fetching machine, so this machine needs no Workers AI token. Only if collect runs use `--no-classify`, set `[clef] account_id` and a token (`X_TL_DIGEST_CF_AI_TOKEN`), and it classifies unclassified posts with the REST API and writes the results back. In that setup, a post the send run fails to classify is no longer a candidate once the run ends normally. Without a token, unclassified posts are not used, and their count is posted to Discord
+3. Has the state API classify every unclassified post with `POST /api/state/classify`, 20 at a time, starting requests at least 2.5 seconds apart, and writes the results back after each request. A failed post is tried up to 3 times. It stops calling on errors that will not heal, such as 400, 401, and 503, and after three requests in a row with no answer. After about 12 minutes, the remaining posts are left for the next run. A run that cannot classify any new post fails and says so on Discord. A run where only posts left over from earlier runs fail does not fail
 4. From here it goes through the same selection, summary and sending as a local send run. Just before posting to Discord, it marks the posts as sent in the state API. If posting to Discord fails, it unmarks them
 5. Emails and issues that could not be delivered are kept in the state API instead of `data/`
 
-Only posts that reached the state API after the previous send run (`posted` or `skipped`) started are candidates, so older posts never fill an issue. With an older state API that does not return this time, every unsent post is a candidate and one line is logged.
+Candidates are the posts that reached the state API after the previous send run (`posted` or `skipped`) started, and the posts that run could not classify. Posts it classified and left out never fill an issue. Posts classified by a later run that failed stay candidates. With an older state API that does not return this time, every unsent post is a candidate and one line is logged.
 
-When there are no new posts, no post passes the classifier, or there is no trend to report, no issue, email or web page goes out. Discord gets a single line saying that nothing was published, including any fetch failure or stale-fetch warning. The run ends as `skipped` with exit code 0. A run with no new posts calls neither Clef nor `claude`. Unsent emails and issues from earlier runs are still resent. The run still fails when every classification fails, the state API cannot be reached, or `claude` fails.
+When there are no new posts, no post passes the classifier, or there is no trend to report, no issue, email or web page goes out. Discord gets a single line saying that nothing was published, including any fetch failure or stale-fetch warning. The run ends as `skipped` with exit code 0. A run with no new or unclassified posts calls neither Clef nor `claude`. Unsent emails and issues from earlier runs are still resent. The run still fails when every classification fails, the state API cannot be reached, or `claude` fails.
 
 Anything that starts the run on time will do. With [observation](https://github.com/konaito/observation), a time Hook starts the action `send` task.
 
-When the last collect run failed, or the last successful one is older than `[state] stale_hours` (3 by default), the Discord header shows a warning. `--dry-run` only reads the state API and writes neither the send run nor classifications. With a Workers AI token, it also reclassifies three classified posts from the state API with the REST API and logs the values and the time.
+When the last collect run failed, or the last successful one is older than `[state] stale_hours` (3 by default), the Discord header shows a warning. `--dry-run` writes neither the send run nor classifications to the state API. It has the state API classify the unclassified posts and logs the results.
 
 The command and environment variables for running on [action](https://github.com/konaito/action) as a fixed-command run are in [.action/tasks.json](.action/tasks.json). To switch from local send runs, stop both local jobs, write `[state]`, then register only the collect run on the fetching machine (on a laptop, `./install-launchd.sh --laptop` in the next section).
 
@@ -324,7 +323,7 @@ This removes the local send job and registers `launchd/x-tl-digest-laptop-collec
 
 For times that pass during sleep, launchd starts the job once on wake (see `StartCalendarInterval` in `man launchd.plist`). The times follow the Mac's time zone.
 
-This run also classifies, so this Mac needs `cf`, logged in with `cf auth login`. It takes these arguments.
+This run uses `--no-classify`, so this Mac does not need `cf`. It also takes these arguments.
 
 - `--min-interval 30`: do not fetch from X until 30 minutes have passed since the last successful fetch. The first fetch between 9:45 and 10:00 and between 19:45 and 20:00 (in `timezone`) happens regardless. A run that skips fetching still sends what the state API has not received
 - `--wait-network 180`: right after waking, wait up to 180 seconds for the network

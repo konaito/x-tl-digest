@@ -3,11 +3,14 @@
 web/ の使い捨ての写しを手元の D1 と vite で起動し、digest.py を使い捨てのディレクトリで次の順に動かす。
   1. 取得の回の送り出し（--collect --no-classify --no-fetch）。X は呼ばない
   2. 受け口から読む送信の回の dry-run（--state remote --dry-run --no-fetch）
-  3. 受け口から読む送信の回（--state remote）。Discord、メール送信 API、Workers AI は 127.0.0.1 のにせもの、
-     号は写しの /api/issues に送る
+  3. 受け口から読む送信の回（--state remote）。Discord と メール送信 API は 127.0.0.1 のにせもの、号は写しの
+     /api/issues に送る。digest.py の受け口は 127.0.0.1 の中継にし、POST /api/state/classify だけを中継が
+     にせものの答えで返して、ほかは写しに流す（手元の dev には AI の binding が無い）
   4. 重ねて起きた送信の回（409 recent_send）
   5. 戻し（--state-rollback）
   6. 切り替えの基準の送信の回（--state-baseline）
+  7〜8. 画像と送信の枠を受け口に直接送って確かめる
+  9. 判定前の投稿を2回の要求に分かれる件数だけ入れた dry-run
 秘密は Keychain を使わず環境変数で渡し、設定は config.toml を置かず X_TL_DIGEST_CONFIG で渡す（action と同じ形）。
 claude と security と cf はにせもので、security と cf は呼ばれたら記録して失敗する。
 
@@ -23,6 +26,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.error
+import urllib.request
 import tomllib
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,16 +38,19 @@ import verify_web as vw
 from verify import POSTS, dump_toml, make_shims, split_stdout
 
 SCENARIO = "state-local"
-ACCOUNT = "verify-account"
 WRAPPER = "import sys; sys.path.insert(0, '.'); import digest; digest.has_keychain = lambda: False; digest.main()"
 
 
 class Stub:
-    """Discord の webhook、メール送信 API、Workers AI の REST のにせもの。受けた要求を requests に残す。"""
+    """Discord の webhook とメール送信 API のにせもの、受け口への中継。受けた要求を requests に残す。
 
-    def __init__(self, cf_token: str, failing_mail: set[str]):
+    中継は POST /api/state/classify だけを web/STATE_API.md の C7 の形のにせものの答えで返し、ほかは写しに流す。
+    """
+
+    def __init__(self, upstream: str, state_token: str, failing_mail: set[str]):
         self.requests: list[dict] = []
-        self.cf_token = cf_token
+        self.upstream = upstream
+        self.state_token = state_token
         self.failing_mail = failing_mail
         stub = self
 
@@ -49,27 +58,53 @@ class Stub:
             def log_message(self, *args):
                 pass
 
-            def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"null")
+            def handle_any(self):
+                raw = self.rfile.read(int(self.headers.get("content-length") or 0))
                 path = self.path.split("?")[0]
-                stub.requests.append({"path": path, "body": body,
-                                      "auth_ok": self.headers.get("authorization") == f"Bearer {stub.cf_token}"})
+                body = json.loads(raw) if raw else None
+                auth_ok = self.headers.get("authorization") == f"Bearer {stub.state_token}"
+                stub.requests.append({"method": self.command, "path": path, "body": body, "auth_ok": auth_ok,
+                                      "at": time.monotonic()})
                 if path == "/discord":
                     return self.reply(200, {"id": f"verify-{len(stub.discord())}"})
                 if path == "/mail":
                     if body.get("to") in stub.failing_mail:
                         return self.reply(200, {"ok": False, "error": "verify rejects this address"})
                     return self.reply(200, {"ok": True, "messageId": "verify", "from": "verify@example.com"})
-                if path == f"/client/v4/accounts/{ACCOUNT}/ai/run/@cf/cloudflare/clef":
-                    if self.headers.get("authorization") != f"Bearer {stub.cf_token}":
-                        return self.reply(401, {"success": False, "errors": [{"message": "bad token"}]})
-                    p = 0.1 if "カレー" in body["state"]["text"] else 0.9
-                    return self.reply(200, {"success": True, "errors": [], "messages": [], "result": {"answers": {
-                        "is_tech": {"noul": p}, "worth": {"noul": p}, "importance": {"score": 2.5}}}})
+                if path == "/api/state/classify":
+                    return self.classify(body, auth_ok)
+                if path.startswith("/api/state/"):
+                    return self.forward(raw)
                 return self.reply(404, {"ok": False})
 
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
+
+            def classify(self, body: dict, auth_ok: bool):
+                if not auth_ok:
+                    return self.reply(401, {"ok": False, "error": "unauthorized"})
+                if not (body["model"] == "@cf/cloudflare/clef" and body["questions"] and 1 <= len(body["items"]) <= 20):
+                    return self.reply(400, {"ok": False, "error": "invalid"})
+                results = []
+                for item in body["items"]:
+                    p = 0.1 if "カレー" in item["state"]["text"] else 0.9
+                    results.append({"id": item["id"], "answers": {
+                        "is_tech": {"noul": p}, "worth": {"noul": p}, "importance": {"score": 2.5}}})
+                return self.reply(200, {"ok": True, "results": results})
+
+            def forward(self, raw: bytes):
+                headers = {k: v for k, v in self.headers.items() if k.lower() in ("authorization", "content-type")}
+                req = urllib.request.Request(stub.upstream + self.path, data=raw or None, method=self.command,
+                                             headers=headers)
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as res:
+                        return self.send(res.status, res.read())
+                except urllib.error.HTTPError as e:
+                    return self.send(e.code, e.read())
+
             def reply(self, status: int, data: dict):
-                raw = json.dumps(data).encode()
+                return self.send(status, json.dumps(data).encode())
+
+            def send(self, status: int, raw: bytes):
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(raw)))
@@ -88,7 +123,13 @@ class Stub:
         return self.of("/discord")
 
     def clef(self) -> list[dict]:
-        return self.of(f"/client/v4/accounts/{ACCOUNT}/ai/run/@cf/cloudflare/clef")
+        return self.of("/api/state/classify")
+
+    def judged(self, since: int = 0) -> list[str]:
+        return [item["id"] for r in self.clef()[since:] for item in r["body"]["items"]]
+
+    def writes(self) -> int:
+        return len([r for r in self.requests if r["method"] == "PATCH" and r["path"] == "/api/state/tweets"])
 
     def stop(self) -> None:
         self.server.shutdown()
@@ -133,11 +174,9 @@ def digest_config(repo: Path, state_base: str, stub_base: str) -> dict:
     cfg = tomllib.loads((repo / "config.example.toml").read_text())
     for key in ("language", "timezone", "keychain", "web", "state"):
         cfg.pop(key, None)
-    cfg["clef"]["account_id"] = ACCOUNT
-    cfg["clef"]["api_base"] = f"{stub_base}/client/v4"
     cfg["mail"].update({"enabled": True, "to": ["agent@example.com", "reader@example.com"]})
     cfg["web"] = {"enabled": True, "endpoint": f"{state_base}/api/issues"}
-    cfg["state"] = {"endpoint": f"{state_base}/api/state", "source": "verify"}
+    cfg["state"] = {"endpoint": f"{stub_base}/api/state", "source": "verify"}
     return cfg
 
 
@@ -160,7 +199,7 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     if server is None or not summary["server"]["ready"]:
         return
     base = rec.base
-    stub = Stub(tokens["cf"], failing_mail={"reader@example.com"})
+    stub = Stub(base, tokens["state"], failing_mail={"reader@example.com"})
     state["stub"] = stub
 
     scratch = state["digest_dir"]
@@ -177,7 +216,6 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     env.update({
         "X_TL_DIGEST_CONFIG": dump_toml(cfg),
         "X_TL_DIGEST_STATE_TOKEN": tokens["state"],
-        "X_TL_DIGEST_CF_AI_TOKEN": tokens["cf"],
         "X_TL_DIGEST_DISCORD_WEBHOOK": f"{stub.base}/discord",
         "X_TL_DIGEST_MAIL_URL": f"{stub.base}/mail",
         "X_TL_DIGEST_MAIL_TOKEN": tokens["mail"],
@@ -248,7 +286,9 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     (evid / "2-dry-run.discord.json").write_text(json.dumps(payloads, ensure_ascii=False, indent=2))
     rec.check("2 dry-run: 終了コード0", proc.returncode == 0, proc.stderr[-2000:])
     rec.check("2 dry-run: Discord の payload を出した", bool(payloads) and bool(payloads[0].get("embeds")))
-    rec.check("2 dry-run: Workers AI の REST で4件を判定した（にせもの）", len(stub.clef()) == 4, len(stub.clef()))
+    rec.check("2 dry-run: 4件の判定を1回の classify で頼んだ（にせもの）",
+              len(stub.clef()) == 1 and sorted(stub.judged()) == ["1", "2", "3", "4"], stub.judged())
+    rec.check("2 dry-run: 判定の値を書き戻していない", stub.writes() == 0, stub.writes())
     rec.check("2 dry-run: Discord とメールに送っていない", not stub.discord() and not stub.of("/mail"))
     data = send_input("after-dry-run")
     rec.check("2 dry-run: 受け口に送信の回を作らず、判定の値も書かない",
@@ -263,7 +303,9 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     rec.check("3 送信の回: Discord に号を1回送った", len(digests) == 1, len(digests))
     header = digests[0].get("content", "") if digests else ""
     rec.check("3 送信の回: 見出しの件数が受け口の取得の回から出る", "取得 1回・4件（新規 4件）→ 判定通過 3件" in header, header)
-    rec.check("3 送信の回: Workers AI の REST の token が合っている", all(r["auth_ok"] for r in stub.clef()))
+    rec.check("3 送信の回: classify を状態の受け口の token で頼んだ", all(r["auth_ok"] for r in stub.clef()))
+    rec.check("3 送信の回: 判定前の4件を頼み、1回だけ書き戻した",
+              sorted(stub.judged(since=1)) == ["1", "2", "3", "4"] and stub.writes() == 1, stub.writes())
     mails = [r["body"]["to"] for r in stub.of("/mail")]
     rec.check("3 送信の回: メールを宛先ごとに送り、届いた宛先には1回だけ送った",
               sorted(set(mails)) == ["agent@example.com", "reader@example.com"]
@@ -358,6 +400,22 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
     rec.check("8 枠: running があれば、次の枠でも 409",
               resp.status == 409 and resp.json().get("send", {}).get("id") == running, resp.status)
 
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    many = [{**tweet, "id": str(9100 + i), "images": [], "fetched_at": stamp} for i in range(24)]
+    resp = rec.fetch("collects-many", "/api/state/collects", method="POST", auth=tokens["state"], auth_kind="state",
+                     body=json.dumps({"tweets": many}).encode())
+    rec.check("9 判定前の24件を入れる POST /collects が 200", resp.status == 200, resp.status)
+    calls, writes = len(stub.clef()), stub.writes()
+    proc = run_digest(evid, scratch, env, "9-many", "--state", "remote", "--dry-run", "--no-fetch")
+    asked = stub.clef()[calls:]
+    sizes = [len(r["body"]["items"]) for r in asked]
+    rec.check("9 dry-run: 終了コード0", proc.returncode == 0, proc.stderr[-2000:])
+    rec.check("9 dry-run: 25件を20件と5件に分けて頼んだ", sizes == [20, 5], sizes)
+    gap = asked[1]["at"] - asked[0]["at"] if len(asked) == 2 else None
+    rec.check("9 dry-run: 要求の開始が2.5秒以上あいた", gap is not None and gap >= 2.4, gap)
+    rec.check("9 dry-run: 判定の値を書き戻していない", stub.writes() == writes, stub.writes())
+    rec.check("9 dry-run: 判定の結果をログに出した", "判定の結果:" in proc.stdout)
+
     counts = d1_state_rows(state["web_dir"])
     summary["state_rows"] = counts
     rec.check("受け口の行は専用 D1 にだけ入る（DB の state_* は0行、STATE_DB には行がある）",
@@ -366,7 +424,8 @@ def drive(repo: Path, evid: Path, rec: vw.Recorder, summary: dict, tokens: dict,
 
     forbidden = (evid / "forbidden-calls.log").read_text() if (evid / "forbidden-calls.log").exists() else ""
     rec.check("Keychain（security）と cf を一度も呼んでいない", forbidden == "", forbidden)
-    summary["stub_requests"] = [{"path": r["path"], "to": r["body"].get("to") if isinstance(r["body"], dict) else None}
+    summary["stub_requests"] = [{"method": r["method"], "path": r["path"],
+                                 "to": r["body"].get("to") if isinstance(r["body"], dict) else None}
                                 for r in stub.requests]
 
 
@@ -379,7 +438,7 @@ def run(repo: Path, evidence_root: Path) -> int:
     summary: dict = {"scenario": SCENARIO, "evidence": str(evid), "source": vw.source_state(repo),
                      "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     rec = vw.Recorder(evid, "")
-    tokens = {name: secrets.token_hex(32) for name in ("news", "state", "cf", "mail")}
+    tokens = {name: secrets.token_hex(32) for name in ("news", "state", "mail")}
     state: dict = {"server": None, "stub": None, "web_dir": Path(tempfile.mkdtemp(prefix="xtl-state-web-")),
                    "digest_dir": Path(tempfile.mkdtemp(prefix="xtl-state-digest-"))}
     try:

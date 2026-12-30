@@ -1,6 +1,6 @@
 """[state] の受け口を使う動き。取得の回の送り出し（C1）と、受け口から読んで送る送信の回（--state remote、C2〜C6）。
 
-受け口は fake_state.FakeState、Workers AI の REST はにせものに差し替える。決まりの正本は web/STATE_API.md。
+受け口と、その先の Workers AI は fake_state.FakeState に差し替える。決まりの正本は web/STATE_API.md。
 """
 
 import json
@@ -17,7 +17,6 @@ from fake_state import ENDPOINT, TOKEN, FakeState, fixture, iso
 from test_golden_ja import TRENDS, check_golden, claude  # noqa: F401
 
 REAL_LOAD_CONFIG = digest.load_config
-CF_AI_TOKEN = "cf-ai-token-for-tests"
 
 
 def digests(env) -> list[dict]:
@@ -36,7 +35,7 @@ def enable_state(env) -> None:
     # 定刻を試験の時刻の3時間前に置く。何分前の送信の回がこの定刻より前か後かを、流す時刻で変えないため。
     slot = digest.datetime.now(digest.JST) - timedelta(hours=3)
     env.cfg["state"] = {"endpoint": ENDPOINT, "source": "mac-mini", "send_times": [f"{slot:%H:%M}"]}
-    env.cfg["clef"]["account_id"] = "test-account"
+    env.cfg["clef"]["questions"] = {"is_tech": {"type": "noul", "instructions": "Is this about technology?"}}
 
 
 @pytest.fixture
@@ -48,30 +47,25 @@ def state(env, monkeypatch):
     def fake_keychain_get(service):
         if service == digest.STATE_TOKEN_SERVICE:
             return TOKEN
-        if service == digest.CF_AI_TOKEN_SERVICE:
-            return CF_AI_TOKEN
         assert service == digest.WEBHOOK_SERVICE, f"想定していない Keychain の読み出し: {service}"
         return FAKE_WEBHOOK
 
-    def fake_workers_ai(url, token, body):
-        assert token == CF_AI_TOKEN
-        assert url == "https://api.cloudflare.com/client/v4/accounts/test-account/ai/run/@cf/cloudflare/clef"
-        fake.ai_calls.append(body)
+    def judge(post):
+        fake.ai_calls.append(post)
         if env.clef_error:
-            raise digest.ApiError("Workers AI が HTTP 500", 500)
-        tid = body["state"]["author"].removeprefix("@user")
-        p = 0.1 if tid in env.reject else 0.9
-        return {"success": True, "errors": [], "result": {
-            "answers": {"is_tech": {"noul": p}, "worth": {"noul": p}, "importance": {"score": 2.0}}}}
+            raise RuntimeError("3040: Capacity temporarily exceeded")
+        p = 0.1 if post["author"].removeprefix("@user") in env.reject else 0.9
+        return {"is_tech": {"noul": p}, "worth": {"noul": p}, "importance": {"score": 2.0}}
 
+    fake.judge = judge
     def forbidden_cf(clef_cfg, row):
         raise AssertionError("受け口を使う送信の回が cf ai run を呼んだ")
 
     monkeypatch.setattr(digest, "keychain_get", fake_keychain_get)
     monkeypatch.setattr(digest, "state_request", fake.handle)
-    monkeypatch.setattr(digest, "workers_ai_request", fake_workers_ai)
     monkeypatch.setattr(digest, "STATE_RETRY_BASE_SEC", 0)
-    monkeypatch.setattr(digest, "CLEF_RETRY_BASE_SEC", 0)
+    monkeypatch.setattr(digest, "CLASSIFY_INTERVAL_SEC", 0)
+    monkeypatch.setattr(digest, "CLASSIFY_RETRY_WAIT_SEC", 0)
     fake.forbid_cf = lambda: monkeypatch.setattr(digest, "run_clef", forbidden_cf)
     return fake
 
@@ -280,9 +274,9 @@ def test_remote_send_runs_from_the_state_rows(env, state):
     assert env.run("--state", "remote") == 0
 
     assert state.paths() == [
-        "POST /sends", "GET /send-input", "PATCH /tweets", "PATCH /sends/1", "PATCH /sends/1",
+        "POST /sends", "GET /send-input", "POST /classify", "PATCH /tweets", "PATCH /sends/1", "PATCH /sends/1",
     ]
-    assert sorted(b["state"]["author"] for b in state.ai_calls) == ["@user3", "@user4"], "判定前の行だけを判定する"
+    assert sorted(post["author"] for post in state.ai_calls) == ["@user3", "@user4"], "判定前の行だけを判定する"
     assert state.tweets["3"]["p_tech"] == 0.9 and state.tweets["4"]["p_tech"] == 0.1, "判定の値を書き戻す"
     (send,) = state.sends
     assert send["status"] == "posted" and send["passed"] == 3 and send["trends"] == 1
@@ -541,19 +535,20 @@ def test_remote_send_without_passing_posts_is_skipped_with_one_line(env, state):
 def test_remote_send_does_not_fill_an_issue_with_posts_from_before_the_previous_send(env, state):
     state.add_send("skipped", minutes_ago=600)
     before = iso(digest.datetime.now(timezone.utc) - timedelta(hours=11))
-    state.add_tweet("1", received_at=before, fetched_at=before)
+    state.add_tweet("1", received_at=before, fetched_at=before, classified_at=before)
     state.add_tweet("2", received_at=before, fetched_at=before, classified=False)
     state.add_collect(fetched=2, inserted=0, minutes_ago=30)
 
     assert env.run("--state", "remote") == 0
 
-    assert_not_published(env, state, "新しい投稿が無い")
-    assert state.ai_calls == []
+    assert_not_published(env, state, "号に入れなかった投稿が1件")
+    assert [post["author"] for post in state.ai_calls] == ["@user2"], "判定前のまま残った行は判定し直す"
 
 
 def test_remote_send_takes_only_the_posts_received_after_the_previous_send(env, state):
     state.add_send("posted", minutes_ago=600)
-    state.add_tweet("1", received_at=iso(digest.datetime.now(timezone.utc) - timedelta(hours=11)))
+    before = iso(digest.datetime.now(timezone.utc) - timedelta(hours=11))
+    state.add_tweet("1", received_at=before, classified_at=before)
     seed(state, ids=("2",))
 
     assert env.run("--state", "remote") == 0
@@ -665,7 +660,7 @@ def test_remote_writeback_failure_does_not_stop_the_send(env, state):
     assert {state.tweets[t]["classified_at"] for t in ("1", "2", "3")} == {None}
 
 
-def test_remote_writeback_is_split_by_200(env, state):
+def test_remote_writeback_follows_each_classify_request(env, state):
     state.add_collect(fetched=450, inserted=450, minutes_ago=30)
     for i in range(1000, 1450):
         state.add_tweet(str(i), classified=False)
@@ -674,7 +669,7 @@ def test_remote_writeback_is_split_by_200(env, state):
     assert env.run("--state", "remote") == 0
 
     writes = [c[2] for c in state.calls if c[1] == "/tweets"]
-    assert [len(w["classified"]) for w in writes] == [200, 200, 50]
+    assert [len(w["classified"]) for w in writes] == [20] * 22 + [10]
     consumes = [c[2] for c in state.calls if c[2] and "consume" in c[2]]
     assert [len(c["consume"]) for c in consumes] == [3]
 
@@ -696,64 +691,11 @@ def test_remote_dry_run_only_reads(env, state, capsys):
     assert env.run("--state", "remote", "--dry-run", "--no-fetch") == 0
 
     assert state.paths() == ["GET /send-input"]
-    assert len(state.ai_calls) == 3, "判定済みの3件を判定し直して比べる"
+    assert state.ai_calls == [], "判定済みの行は判定し直さない"
     assert state.sends == [] and state.unsent() == ["1", "2", "3", "4"]
     assert env.discord == [] and env.mails == []
     out = capsys.readouterr().out
-    assert "XおすすめTLの技術トレンド" in out and "Clef の比べ" in out
-
-
-# --- Workers AI の REST ---
-
-
-def test_rest_clef_reads_the_answers(monkeypatch):
-    seen = []
-
-    def fake_workers_ai(url, token, body):
-        seen.append(body)
-        return {"success": True, "result": {"answers": {"is_tech": {"noul": 0.8}}}}
-
-    monkeypatch.setattr(digest, "workers_ai_request", fake_workers_ai)
-    row = {"author": "a", "text": "t", "quoted_text": None, "urls": "[]"}
-    clef_cfg = {"model": "@cf/cloudflare/clef", "account_id": "acc", "questions": {"q": {}}}
-
-    answers = digest.rest_clef_runner(clef_cfg, "tok")(clef_cfg, row)
-
-    assert answers == {"is_tech": {"noul": 0.8}}
-    assert seen == [digest.clef_request(clef_cfg, row)], "本文は cf ai run と同じ"
-
-
-def test_rest_clef_without_answers_fails_with_the_response(monkeypatch):
-    monkeypatch.setattr(digest, "workers_ai_request", lambda url, token, body: {"success": True, "result": {"x": 1}})
-    row = {"author": "a", "text": "t", "quoted_text": None, "urls": "[]"}
-    clef_cfg = {"model": "@cf/cloudflare/clef", "account_id": "acc", "questions": {}}
-
-    with pytest.raises(RuntimeError, match="answers"):
-        digest.rest_clef_runner(clef_cfg, "tok")(clef_cfg, row)
-
-
-def test_rest_clef_stops_every_row_after_an_auth_error(monkeypatch):
-    calls = []
-
-    def fake_workers_ai(url, token, body):
-        calls.append(body)
-        raise digest.ApiError("Workers AI が HTTP 401", 401)
-
-    monkeypatch.setattr(digest, "workers_ai_request", fake_workers_ai)
-    clef_cfg = {"model": "@cf/cloudflare/clef", "account_id": "acc", "questions": {}, "concurrency": 1}
-    run = digest.rest_clef_runner(clef_cfg, "tok")
-    row = {"author": "a", "text": "t", "quoted_text": None, "urls": "[]"}
-
-    for _ in range(5):
-        with pytest.raises(RuntimeError):
-            run(clef_cfg, row)
-
-    assert len(calls) == 1, "直らないエラーは1回で止め、残りの行は呼ばない"
-
-
-def test_rest_clef_needs_the_account_id():
-    with pytest.raises(RuntimeError, match="account_id"):
-        digest.rest_clef_runner({"model": "@cf/cloudflare/clef", "account_id": ""}, "tok")
+    assert "XおすすめTLの技術トレンド" in out
 
 
 # --- 切り替えの基準の送信の回（C3 の baseline） ---
@@ -801,10 +743,8 @@ def test_missing_config_still_stops_with_the_same_message(tmp_path, monkeypatch)
 def test_new_secrets_read_from_the_environment_without_keychain(monkeypatch):
     monkeypatch.setattr(digest, "has_keychain", lambda: False)
     monkeypatch.setenv("X_TL_DIGEST_STATE_TOKEN", "s")
-    monkeypatch.setenv("X_TL_DIGEST_CF_AI_TOKEN", "c")
 
     assert digest.read_secret("state_token") == "s"
-    assert digest.read_secret("cf_ai_token") == "c"
 
 
 # --- .action/tasks.json（#16 のつなぎ目の A） ---
@@ -820,7 +760,7 @@ def test_action_tasks_match_the_agreed_shape():
     assert dry["command"] == send["command"] + ["--dry-run"]
     for task in (send, dry):
         assert set(task) == {"command", "cwd", "timeoutMinutes", "env", "claude"}
-        assert task["cwd"] == "." and task["timeoutMinutes"] == 20 and task["claude"] is True
+        assert task["cwd"] == "." and task["timeoutMinutes"] == 30 and task["claude"] is True
         assert set(task["env"]) <= set(digest.SECRET_ENV.values()) | {digest.CONFIG_ENV}
     assert set(send["env"]) == {
         "X_TL_DIGEST_CONFIG", "X_TL_DIGEST_DISCORD_WEBHOOK", "X_TL_DIGEST_MAIL_URL", "X_TL_DIGEST_MAIL_TOKEN",
